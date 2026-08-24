@@ -16,3 +16,22 @@ Create markdown-backed Kanban boards in [Obsidian](https://obsidian.md/)
 ## Documentation
 
 Find the plugin documentation here: [Obsidian Kanban Plugin Documentation](https://publish.obsidian.md/kanban/)
+
+## This project
+
+`Kanban-obsidian-actually` is a private development fork of the Obsidian Kanban plugin.
+
+### Main features and fixes
+
+- Added **Archive completed cards** to an individual list's menu. It archives only completed cards from that list instead of the whole board.
+- Reused the plugin's completion rules, including custom Tasks status symbols and lists configured to mark all cards complete.
+- Preserved the existing archive-date settings when moving cards to the archive.
+- Fixed note-folder selection in popout windows and added validation for the configured note-folder path.
+- Added diagnostic logging for note-folder selection and completed the Russian locale coverage for the fork's UI.
+
+### Development
+
+```bash
+npm install
+npm run build
+```
