@@ -1,6 +1,7 @@
 import { around } from 'monkey-around';
 import {
   MarkdownView,
+  Notice,
   Platform,
   Plugin,
   TFile,
@@ -16,6 +17,11 @@ import { KanbanView, kanbanIcon, kanbanViewType } from './KanbanView';
 import { KanbanSettings, KanbanSettingsTab } from './Settings';
 import { StateManager } from './StateManager';
 import { DateSuggest, TimeSuggest } from './components/Editor/suggest';
+import {
+  KanbanBoardStructure,
+  KanbanStructureModal,
+  getInitialBoardContent,
+} from './components/KanbanStructureModal';
 import { getParentWindow } from './dnd/util/getWindow';
 import { hasFrontmatterKey } from './helpers';
 import { t } from './lang/helpers';
@@ -336,6 +342,43 @@ export default class KanbanPlugin extends Plugin {
     } as ViewState);
   }
 
+  private isEmptyNoteForKanban(view: MarkdownView) {
+    const content = view.editor.getValue();
+
+    // When invoked from Obsidian's slash menu, the slash and the search query
+    // temporarily live in the editor. They are not note content yet.
+    return content.length === 0 || /^\/[^\r\n]*$/.test(content);
+  }
+
+  private openConvertEmptyNoteModal(view: MarkdownView) {
+    const { file, leaf } = view;
+
+    new KanbanStructureModal(this.app, (structure) => {
+      void this.convertEmptyNoteToKanban(file, leaf, structure);
+    }).open();
+  }
+
+  private async convertEmptyNoteToKanban(
+    file: TFile,
+    leaf: WorkspaceLeaf,
+    structure: KanbanBoardStructure
+  ) {
+    const view = leaf.view instanceof MarkdownView ? leaf.view : null;
+
+    if (!view || view.file !== file || !this.isEmptyNoteForKanban(view)) {
+      new Notice(t('Error: cannot create Kanban, the current note is not empty'));
+      return;
+    }
+
+    try {
+      await this.app.vault.modify(file, getInitialBoardContent(structure));
+      await this.setKanbanView(leaf);
+    } catch (e) {
+      console.error('Error creating Kanban board:', e);
+      new Notice(t('Error: unable to create Kanban board'));
+    }
+  }
+
   async newKanban(folder?: TFolder) {
     const targetFolder = folder
       ? folder
@@ -631,16 +674,11 @@ export default class KanbanPlugin extends Plugin {
 
         if (!activeView) return false;
 
-        const isFileEmpty = activeView.file.stat.size === 0;
+        const isFileEmpty = this.isEmptyNoteForKanban(activeView);
 
         if (checking) return isFileEmpty;
         if (isFileEmpty) {
-          app.vault
-            .modify(activeView.file, basicFrontmatter)
-            .then(() => {
-              this.setKanbanView(activeView.leaf);
-            })
-            .catch((e) => console.error(e));
+          this.openConvertEmptyNoteModal(activeView);
         }
       },
     });
