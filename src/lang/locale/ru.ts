@@ -282,6 +282,7 @@ const lang: Partial<Lang> = {
   'Sort by date': 'Сортировать по дате',
   'Sort by tags': 'Сортировать по меткам',
   'Sort by': 'Сортировать по',
+  'Move completed cards to list': 'Переместить завершённые карточки в список',
 
   // components/helpers/renderMarkdown.ts
   'Unable to find': 'Невозможно найти',

@@ -283,6 +283,7 @@ const en = {
   'Sort by date': 'Sort by date',
   'Sort by tags': 'Sort by tags',
   'Sort by': 'Sort by',
+  'Move completed cards to list': 'Move completed cards to list',
 
   // components/helpers/renderMarkdown.ts
   'Unable to find': 'Unable to find',

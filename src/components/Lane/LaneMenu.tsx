@@ -97,6 +97,22 @@ export function useSettingsMenu({ setEditState, path, lane }: UseSettingsMenuPar
       if (!canSortTags && item.data.metadata.tags?.length) canSortTags = true;
     });
 
+    const addMoveCompletedToOptions = (menu: Menu) => {
+      const lanes = stateManager.state.children;
+      if (lanes.length <= 1) return;
+
+      lanes.forEach((targetLane, targetIndex) => {
+        if (path[0] === targetIndex) return;
+
+        menu.addItem((item) =>
+          item
+            .setIcon('lucide-square-kanban')
+            .setTitle(targetLane.data.title)
+            .onClick(() => boardModifiers.moveCompletedLaneItems(path, [targetIndex]))
+        );
+      });
+    };
+
     const menu = new Menu()
       .addItem((item) => {
         item
@@ -115,7 +131,22 @@ export function useSettingsMenu({ setEditState, path, lane }: UseSettingsMenuPar
           .setIcon('lucide-archive')
           .setTitle(t('Archive completed cards'))
           .onClick(() => setConfirmAction('archive-completed-items'));
-      })
+      });
+
+    if (Platform.isPhone) {
+      addMoveCompletedToOptions(menu);
+    } else if (stateManager.state.children.length > 1) {
+      menu.addItem((item) => {
+        const submenu = (item as any)
+          .setTitle(t('Move completed cards to list'))
+          .setIcon('lucide-square-kanban')
+          .setSubmenu();
+
+        addMoveCompletedToOptions(submenu);
+      });
+    }
+
+    menu
       .addSeparator()
       .addItem((i) => {
         i.setIcon('arrow-left-to-line')
@@ -354,7 +385,7 @@ export function useSettingsMenu({ setEditState, path, lane }: UseSettingsMenuPar
     }
 
     return menu;
-  }, [stateManager, setConfirmAction, path, lane]);
+  }, [stateManager, setConfirmAction, path, lane, boardModifiers]);
 
   return {
     settingsMenu,
