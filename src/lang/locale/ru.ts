@@ -7,9 +7,16 @@ const lang: Partial<Lang> = {
   'Create new board': 'Создать новую доску',
   'Archive completed cards in active board': 'Архивировать завершённые карточки в активной доске',
   'Error: current file is not a Kanban board': 'Ошибка: текущий файл не является Kanban-доской',
-  'Convert empty note to Kanban': 'Конвертировать пустую заметку в Kanban',
+  'Convert empty note to Kanban': 'Преобразовать пустую заметку в Kanban',
   'Error: cannot create Kanban, the current note is not empty':
     'Ошибка: невозможно создать Kanban, текущая заметка не пуста',
+  'Error: unable to create Kanban board': 'Не удалось создать Kanban-доску',
+  'Choose board structure': 'Выберите структуру Kanban-доски',
+  'Search board structure': 'Поиск структуры доски',
+  'Empty board': 'Пустая доска',
+  'Board with standard lists': 'Стандартные списки: Входящие / В работе / Готово',
+  Inbox: 'Входящие',
+  'In progress': 'В работе',
   'New kanban board': 'Новая Kanban-доска',
   'Untitled Kanban': 'Безымянная Kanban-доска',
   'Toggle between Kanban and markdown mode': 'Переключиться между Kanban и markdown режимами',
@@ -275,6 +282,7 @@ const lang: Partial<Lang> = {
   'Sort by date': 'Сортировать по дате',
   'Sort by tags': 'Сортировать по меткам',
   'Sort by': 'Сортировать по',
+  'Move completed cards to list': 'Переместить завершённые карточки в список',
 
   // components/helpers/renderMarkdown.ts
   'Unable to find': 'Невозможно найти',

@@ -32,6 +32,7 @@ export interface BoardModifiers {
   archiveLane: (path: Path) => void;
   archiveLaneItems: (path: Path) => void;
   archiveCompletedLaneItems: (path: Path) => void;
+  moveCompletedLaneItems: (path: Path, destination: Path) => void;
   deleteEntity: (path: Path) => void;
   updateItem: (path: Path, item: Item) => void;
   archiveItem: (path: Path) => void;
@@ -39,6 +40,9 @@ export interface BoardModifiers {
 }
 
 export function getBoardModifiers(view: KanbanView, stateManager: StateManager): BoardModifiers {
+  const isCompletedItem = (item: Item) =>
+    item.data.checked && item.data.checkChar === getTaskStatusDone();
+
   const appendArchiveDate = (item: Item) => {
     const archiveDateFormat = stateManager.getSetting('archive-date-format');
     const archiveDateSeparator = stateManager.getSetting('archive-date-separator');
@@ -204,15 +208,12 @@ export function getBoardModifiers(view: KanbanView, stateManager: StateManager):
         const items = lane.children;
 
         try {
-          const isComplete = (item: Item) =>
-            item.data.checked && item.data.checkChar === getTaskStatusDone();
-
           const completed = items.filter(
-            (item) => lane.data.shouldMarkItemsComplete || isComplete(item)
+            (item) => lane.data.shouldMarkItemsComplete || isCompletedItem(item)
           );
           const remaining = lane.data.shouldMarkItemsComplete
             ? []
-            : items.filter((item) => !isComplete(item));
+            : items.filter((item) => !isCompletedItem(item));
 
           return update(
             updateEntity(boardData, path, {
@@ -234,6 +235,35 @@ export function getBoardModifiers(view: KanbanView, stateManager: StateManager):
           stateManager.setError(e);
           return boardData;
         }
+      });
+    },
+
+    moveCompletedLaneItems: (path: Path, destination: Path) => {
+      if (path[0] === destination[0]) return;
+
+      stateManager.setState((boardData) => {
+        const sourceLane = getEntityFromPath(boardData, path) as Lane;
+        const completed = sourceLane.children.filter(
+          (item) => sourceLane.data.shouldMarkItemsComplete || isCompletedItem(item)
+        );
+
+        if (completed.length === 0) return boardData;
+
+        const remaining = sourceLane.data.shouldMarkItemsComplete
+          ? []
+          : sourceLane.children.filter((item) => !isCompletedItem(item));
+
+        const withoutCompleted = updateEntity(boardData, path, {
+          children: {
+            $set: remaining,
+          },
+        });
+
+        return updateEntity(withoutCompleted, destination, {
+          children: {
+            $unshift: completed,
+          },
+        });
       });
     },
 

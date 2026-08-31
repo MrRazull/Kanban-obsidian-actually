@@ -9,6 +9,13 @@ const en = {
   'Convert empty note to Kanban': 'Convert empty note to Kanban',
   'Error: cannot create Kanban, the current note is not empty':
     'Error: cannot create Kanban, the current note is not empty',
+  'Error: unable to create Kanban board': 'Unable to create Kanban board',
+  'Choose board structure': 'Choose board structure',
+  'Search board structure': 'Search board structure',
+  'Empty board': 'Empty board',
+  'Board with standard lists': 'Board with standard lists: Inbox / In progress / Done',
+  Inbox: 'Inbox',
+  'In progress': 'In progress',
   'New kanban board': 'New kanban board',
   'Untitled Kanban': 'Untitled Kanban',
   'Toggle between Kanban and markdown mode': 'Toggle between Kanban and markdown mode',
@@ -276,6 +283,7 @@ const en = {
   'Sort by date': 'Sort by date',
   'Sort by tags': 'Sort by tags',
   'Sort by': 'Sort by',
+  'Move completed cards to list': 'Move completed cards to list',
 
   // components/helpers/renderMarkdown.ts
   'Unable to find': 'Unable to find',
