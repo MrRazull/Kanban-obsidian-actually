@@ -4,12 +4,12 @@ import { Dispatch, StateUpdater, useContext, useEffect, useMemo, useState } from
 import { Path } from 'src/dnd/types';
 import { defaultSort } from 'src/helpers/util';
 import { t } from 'src/lang/helpers';
-import { lableToName } from 'src/parsers/helpers/inlineMetadata';
+import { getTaskStatusDone, lableToName } from 'src/parsers/helpers/inlineMetadata';
 
 import { anyToString } from '../Item/MetadataTable';
 import { KanbanContext } from '../context';
 import { c, generateInstanceId } from '../helpers';
-import { EditState, Lane, LaneSort, LaneTemplate } from '../types';
+import { EditState, Item, Lane, LaneSort, LaneTemplate } from '../types';
 
 export type LaneAction =
   | 'delete'
@@ -200,6 +200,33 @@ export function useSettingsMenu({ setEditState, path, lane }: UseSettingsMenuPar
       .addSeparator();
 
     const addSortOptions = (menu: Menu) => {
+      const sortByCompletion = (completedFirst: boolean) => {
+        const completed: Item[] = [];
+        const incomplete: Item[] = [];
+
+        lane.children.forEach((item) => {
+          const target =
+            item.data.checked && item.data.checkChar === getTaskStatusDone()
+              ? completed
+              : incomplete;
+          target.push(item);
+        });
+
+        boardModifiers.updateLane(
+          path,
+          update(lane, {
+            children: {
+              $set: completedFirst ? [...completed, ...incomplete] : [...incomplete, ...completed],
+            },
+            data: {
+              sorted: {
+                $set: completedFirst ? LaneSort.DoneAsc : LaneSort.DoneDsc,
+              },
+            },
+          })
+        );
+      };
+
       menu.addItem((item) => {
         item
           .setIcon('arrow-down-up')
@@ -233,6 +260,29 @@ export function useSettingsMenu({ setEditState, path, lane }: UseSettingsMenuPar
               })
             );
           });
+      });
+
+      menu.addItem((item) => {
+        const submenu = (item as any)
+          .setTitle(t('Sort by done'))
+          .setIcon('check-circle-2')
+          .setSubmenu();
+
+        submenu
+          .addItem((option: any) =>
+            option
+              .setTitle(t('Completed at top'))
+              .setIcon('arrow-up-to-line')
+              .setChecked(lane.data.sorted === LaneSort.DoneAsc)
+              .onClick(() => sortByCompletion(true))
+          )
+          .addItem((option: any) =>
+            option
+              .setTitle(t('Completed at bottom'))
+              .setIcon('arrow-down-to-line')
+              .setChecked(lane.data.sorted === LaneSort.DoneDsc)
+              .onClick(() => sortByCompletion(false))
+          );
       });
 
       if (canSortDate) {
