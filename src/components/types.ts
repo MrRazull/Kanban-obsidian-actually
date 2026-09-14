@@ -11,6 +11,10 @@ export enum LaneSort {
   DateDsc,
   TagsAsc,
   TagsDsc,
+  /** Completed cards first (at the top of the list). */
+  DoneAsc,
+  /** Completed cards last (at the bottom of the list). */
+  DoneDsc,
 }
 
 export interface LaneData {
