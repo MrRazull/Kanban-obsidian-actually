@@ -1,3 +1,5 @@
+import { GenerationQueue, QueueIdleResult } from './promiseQueue';
+
 const { compare } = new Intl.Collator(undefined, {
   usage: 'sort',
   sensitivity: 'base',
@@ -31,50 +33,46 @@ export class PromiseCapability<T = void> {
 
 type QAble = () => Promise<any>;
 
+/**
+ * K05: очередь превью с поколениями. Публичный API сохранён, но состояние
+ * ведёт GenerationQueue: старый runner не сбрасывает isRunning новой очереди и
+ * не эмитит queueEmpty для чужого поколения, а `whenIdle()` всегда имеет исход.
+ */
 export class PromiseQueue {
-  queue: Array<QAble> = [];
-  isRunning: boolean = false;
+  private inner: GenerationQueue;
 
-  constructor(public onComplete: () => void) {}
+  constructor(onComplete: (result: QueueIdleResult) => void) {
+    this.inner = new GenerationQueue({
+      onComplete,
+      yieldToMain: () => new Promise((res) => activeWindow.setTimeout(res)),
+    });
+  }
+
+  get isRunning(): boolean {
+    return this.inner.isRunning;
+  }
+
+  get queue(): Array<QAble> {
+    return this.inner.itemsView;
+  }
+
+  get generation(): number {
+    return this.inner.generation;
+  }
+
+  get outcome() {
+    return this.inner.outcome;
+  }
 
   clear() {
-    this.queue.length = 0;
-    this.isRunning = false;
+    this.inner.clear();
   }
 
   add(item: QAble) {
-    this.queue.push(item);
-
-    if (!this.isRunning) {
-      this.run();
-    }
+    this.inner.add(item);
   }
 
-  async run() {
-    this.isRunning = true;
-
-    const { queue } = this;
-    let intervalStart = performance.now();
-
-    while (queue.length) {
-      const item = queue.splice(0, 5);
-
-      try {
-        await Promise.all(item.map((item) => item()));
-      } catch (e) {
-        console.error(e);
-      }
-
-      if (!this.isRunning) return;
-
-      const now = performance.now();
-      if (now - intervalStart > 50) {
-        await new Promise((res) => activeWindow.setTimeout(res));
-        intervalStart = now;
-      }
-    }
-
-    this.isRunning = false;
-    this.onComplete();
+  whenIdle() {
+    return this.inner.whenIdle();
   }
 }

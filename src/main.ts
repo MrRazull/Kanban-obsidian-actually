@@ -896,6 +896,22 @@ export default class KanbanPlugin extends Plugin {
         return total;
       },
       /** K03: копия карточки через тот же путь, что и пункт меню. */
+      /** K05: состояние очереди превью — поколение и исход ожидания. */
+      queueState(boardPath: string) {
+        const ctx = boardContext(boardPath);
+        const queue = (ctx?.view as any)?.previewQueue;
+
+        if (!queue) {
+          return null;
+        }
+
+        return {
+          generation: queue.generation,
+          isRunning: queue.isRunning,
+          pending: queue.queue.length,
+          outcome: queue.outcome,
+        };
+      },
       async duplicateItem(boardPath: string, itemId: string) {
         const ctx = boardContext(boardPath);
 

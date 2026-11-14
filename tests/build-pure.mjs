@@ -26,6 +26,7 @@ const entries = {
   noteBlocks: 'src/helpers/noteBlocks.ts',
   entityClone: 'src/helpers/entityClone.ts',
   linkTargets: 'src/helpers/linkTargets.ts',
+  promiseQueue: 'src/helpers/promiseQueue.ts',
   ScrollStateManager: 'src/dnd/managers/ScrollStateManager.ts',
 };
 
