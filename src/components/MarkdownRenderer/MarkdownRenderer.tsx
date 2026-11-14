@@ -84,17 +84,47 @@ export class BasicMarkdownRenderer extends Component {
     this.render();
   }
 
+  /**
+   * K11: единственная точка завершения ожидания рендера.
+   * success — resolve, failure/cancel — reject, повторный вызов безопасен.
+   */
+  settleRender(outcome: 'success' | 'failure' | 'cancel', reason?: unknown) {
+    if (this.renderCapability.settled) {
+      return;
+    }
+
+    if (outcome === 'success') {
+      this.renderCapability.resolve();
+    } else {
+      this.renderCapability.reject(reason ?? new Error(`render-${outcome}`));
+    }
+  }
+
+  onunload() {
+    // Компонент размонтирован во время рендера: ожидание должно завершиться.
+    this.settleRender('cancel');
+    super.onunload?.();
+  }
+
   // eslint-disable-next-line react/require-render-return
   async render() {
     this.containerEl.empty();
 
-    await ObsidianRenderer.render(
-      this.view.app,
-      this.markdown,
-      this.containerEl,
-      this.view.file.path,
-      this
-    );
+    // K11: у рендера всегда есть исход. Раньше reject/исключение оставляли
+    // renderCapability висящим, и очередь превью ждала его вечно.
+    try {
+      await ObsidianRenderer.render(
+        this.view.app,
+        this.markdown,
+        this.containerEl,
+        this.view.file.path,
+        this
+      );
+    } catch (e) {
+      console.error(e);
+      this.settleRender('failure', e);
+      return;
+    }
 
     this.renderCapability.resolve();
     if (!(this.view as any)?._loaded || !(this as any)._loaded) return;
@@ -319,7 +349,7 @@ export const MarkdownRenderer = memo(function MarkdownPreviewRenderer({
     preview.renderCapability.promise.then(() => {
       colorizeTags(elRef.current, getTagColor);
       colorizeDates(elRef.current, getDateColor);
-    });
+    }).catch(() => undefined);
   }, [markdownString]);
 
   useEffect(() => {

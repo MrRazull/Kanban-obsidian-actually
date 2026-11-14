@@ -84,7 +84,14 @@ export class KanbanView extends TextFileView implements HoverParent {
         this.previewQueue.add(async () => {
           const preview = this.addChild(new BasicMarkdownRenderer(this, item.data.title));
           this.previewCache.set(item.id, preview);
-          await preview.renderCapability.promise;
+
+          try {
+            await preview.renderCapability.promise;
+          } catch (e) {
+            // K11: отклонённый рендер одной карточки не должен валить очередь.
+            console.error(e);
+            this.previewCache.delete(item.id);
+          }
         });
       });
     });
