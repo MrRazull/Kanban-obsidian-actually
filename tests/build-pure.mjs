@@ -23,6 +23,7 @@ await build({
     path.join(root, 'src/helpers/archiveLimit.ts'),
     path.join(root, 'src/helpers/cardLinks.ts'),
     path.join(root, 'src/helpers/noteBlocks.ts'),
+    path.join(root, 'src/helpers/entityClone.ts'),
   ],
   outdir,
   bundle: true,

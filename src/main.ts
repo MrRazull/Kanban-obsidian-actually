@@ -892,6 +892,27 @@ export default class KanbanPlugin extends Plugin {
 
         return total;
       },
+      /** K03: копия карточки через тот же путь, что и пункт меню. */
+      async duplicateItem(boardPath: string, itemId: string) {
+        const ctx = boardContext(boardPath);
+
+        if (!ctx) {
+          return { ok: false, reason: 'board-not-open' };
+        }
+
+        const location = locate(ctx.stateManager.state, itemId);
+
+        if (!location) {
+          return { ok: false, reason: 'item-not-found' };
+        }
+
+        getBoardModifiers(ctx.view, ctx.stateManager).duplicateEntity(location.path as any);
+        await wait(500);
+
+        const summary = this.summary(boardPath);
+
+        return { ok: true, summary };
+      },
       async closeBoards() {
         app.workspace.detachLeavesOfType(kanbanViewType);
         await wait(600);

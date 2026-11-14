@@ -1,4 +1,5 @@
 import update from 'immutability-helper';
+import { cloneEntityTree } from './entityClone';
 import { moment } from 'obsidian';
 import { KanbanView } from 'src/KanbanView';
 import { StateManager } from 'src/StateManager';
@@ -343,10 +344,12 @@ export function getBoardModifiers(view: KanbanView, stateManager: StateManager):
     duplicateEntity: (path: Path) => {
       stateManager.setState((boardData) => {
         const entity = getEntityFromPath(boardData, path);
-        const entityWithNewID = update(entity, {
-          id: {
-            $set: generateInstanceId(),
-          },
+        // K03: копия — самостоятельное поддерево. Раньше новый id получала только
+        // сама сущность, а карточки списка сохраняли id оригинала: правки, DnD и
+        // preview начинали путать две карточки, а Markdown block-id дублировался.
+        const entityWithNewID = cloneEntityTree(entity, {
+          makeId: generateInstanceId,
+          makeBlockId: generateInstanceId,
         });
 
         if (entity.type === DataTypes.Lane) {
