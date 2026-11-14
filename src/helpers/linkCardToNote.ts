@@ -117,6 +117,25 @@ function findItemPath(board: Board, itemId: string): number[] | null {
   return null;
 }
 
+/** F1 без модалок: привязка карточки к уже известной заметке и разделу. */
+export function linkCardToNoteFile(options: {
+  stateManager: StateManager;
+  boardModifiers: BoardModifiers;
+  item: Item;
+  targetPath: string;
+  heading?: string;
+}): boolean {
+  const { stateManager, boardModifiers, item, targetPath, heading } = options;
+  const link = buildHeadingLink(targetPath, heading || undefined);
+  const nextTitleRaw = appendLinkToCardTitle(item.data.titleRaw, link);
+
+  if (!nextTitleRaw) return false;
+
+  updateCard(stateManager, boardModifiers, item, nextTitleRaw);
+
+  return true;
+}
+
 /** F1: выбрать существующую заметку (и при желании раздел) и привязать карточку. */
 export function startLinkCardToNote(options: {
   app: App;
@@ -137,15 +156,15 @@ export function startLinkCardToNote(options: {
     ];
 
     new HeadingPickerModal(app, choices, (heading) => {
-      const link = buildHeadingLink(file.path, heading || undefined);
-      const nextTitleRaw = appendLinkToCardTitle(item.data.titleRaw, link);
+      const applied = linkCardToNoteFile({
+        stateManager,
+        boardModifiers,
+        item,
+        targetPath: file.path,
+        heading: heading || undefined,
+      });
 
-      if (!nextTitleRaw) {
-        new Notice(t('This card is already linked to that note'));
-        return;
-      }
-
-      updateCard(stateManager, boardModifiers, item, nextTitleRaw);
+      if (!applied) new Notice(t('This card is already linked to that note'));
     }).open();
   }).open();
 }

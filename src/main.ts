@@ -23,6 +23,9 @@ import {
   getInitialBoardContent,
 } from './components/KanbanStructureModal';
 import { getParentWindow } from './dnd/util/getWindow';
+import { getBoardModifiers } from './helpers/boardModifiers';
+import { createNoteFromCard } from './helpers/createNoteFromCard';
+import { addDatedEntryToLinkedNote, linkCardToNoteFile } from './helpers/linkCardToNote';
 import { hasFrontmatterKey } from './helpers';
 import { t } from './lang/helpers';
 import { basicFrontmatter, frontmatterKey } from './parsers/common';
@@ -139,6 +142,7 @@ export default class KanbanPlugin extends Plugin {
     this.registerMonkeyPatches();
     this.registerCommands();
     this.registerEvents();
+    this.registerAcceptanceHooks();
 
     // Mount an empty component to start; views will be added as we go
     this.mount(window);
@@ -759,6 +763,192 @@ export default class KanbanPlugin extends Plugin {
         view.getBoardSettings();
       },
     });
+  }
+
+  /**
+   * Внутренний API для нативной приёмки (см. `tools/native_acceptance.py`).
+   * Вызывает ровно те же функции, что и пункты меню карточки, но без модалок,
+   * чтобы сценарий можно было воспроизвести из Obsidian CLI и проверить
+   * наблюдаемый результат (файлы на диске), а не внутренние моки.
+   */
+  registerAcceptanceHooks() {
+    const plugin = this;
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const boardContext = (boardPath: string) => {
+      const file = plugin.app.vault.getAbstractFileByPath(boardPath);
+
+      if (!(file instanceof TFile)) return null;
+
+      const stateManager = plugin.stateManagers.get(file);
+
+      if (!stateManager) return null;
+
+      const view = plugin.getKanbanViews(window).find((v) => v.file === file) || null;
+
+      return { file, stateManager, view };
+    };
+
+    const locate = (board: any, itemId: string): { item: any; path: number[] } | null => {
+      const lanes = board?.children || [];
+
+      for (let laneIndex = 0; laneIndex < lanes.length; laneIndex++) {
+        const items = lanes[laneIndex].children || [];
+
+        for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+          if (items[itemIndex].id === itemId) {
+            return { item: items[itemIndex], path: [laneIndex, itemIndex] };
+          }
+
+          const children = items[itemIndex].children || [];
+
+          for (let childIndex = 0; childIndex < children.length; childIndex++) {
+            if (children[childIndex].id === itemId) {
+              return { item: children[childIndex], path: [laneIndex, itemIndex, childIndex] };
+            }
+          }
+        }
+      }
+
+      return null;
+    };
+
+    const summary = (boardPath: string) => {
+      const ctx = boardContext(boardPath);
+
+      if (!ctx) return null;
+
+      const board: any = ctx.stateManager.state;
+
+      return {
+        archive: (board.data.archive || []).map((item: any) => item.data.titleRaw),
+        lanes: (board.children || []).map((lane: any) => ({
+          title: lane.data.titleRaw,
+          items: (lane.children || []).map((item: any) => ({
+            id: item.id,
+            title: item.data.titleRaw,
+          })),
+        })),
+        maxArchiveSize: ctx.stateManager.getSetting('max-archive-size'),
+      };
+    };
+
+    const withItem = (
+      boardPath: string,
+      itemId: string,
+      run: (ctx: any, found: { item: any; path: number[] }) => any
+    ) => {
+      const ctx = boardContext(boardPath);
+
+      if (!ctx) return { ok: false, error: 'board-not-open' };
+      if (!ctx.view) return { ok: false, error: 'board-view-not-found' };
+
+      const found = locate(ctx.stateManager.state, itemId);
+
+      if (!found) return { ok: false, error: 'item-not-found' };
+
+      return run(ctx, found);
+    };
+
+    (this as any).__acceptance = {
+      version: 1,
+      boards: () =>
+        plugin.app.vault
+          .getMarkdownFiles()
+          .filter((f) => !!plugin.app.metadataCache.getFileCache(f)?.frontmatter?.[frontmatterKey])
+          .map((f) => f.path),
+      async openBoard(boardPath: string) {
+        const file = plugin.app.vault.getAbstractFileByPath(boardPath);
+
+        if (!(file instanceof TFile)) return false;
+
+        const leaf = plugin.app.workspace.getLeaf(true);
+
+        await leaf.setViewState({ type: kanbanViewType, state: { file: boardPath } } as ViewState);
+
+        for (let attempt = 0; attempt < 60; attempt++) {
+          if (plugin.stateManagers.has(file)) {
+            await wait(400);
+            return true;
+          }
+          await wait(100);
+        }
+
+        return false;
+      },
+      summary,
+      async createNoteFromCard(boardPath: string, itemId: string) {
+        const result = withItem(boardPath, itemId, async (ctx: any, found: any) => {
+          await createNoteFromCard({
+            app: plugin.app,
+            stateManager: ctx.stateManager,
+            boardModifiers: getBoardModifiers(ctx.view, ctx.stateManager),
+            path: found.path as any,
+            item: found.item,
+          });
+        });
+
+        if (result && (result as any).ok === false) return result;
+
+        await wait(700);
+
+        return { ok: true, summary: summary(boardPath) };
+      },
+      async linkCard(boardPath: string, itemId: string, targetPath: string, heading?: string) {
+        const result = withItem(boardPath, itemId, (ctx: any, found: any) =>
+          linkCardToNoteFile({
+            stateManager: ctx.stateManager,
+            boardModifiers: getBoardModifiers(ctx.view, ctx.stateManager),
+            item: found.item,
+            targetPath,
+            heading,
+          })
+        );
+
+        if (typeof result !== 'boolean') return result;
+
+        await wait(500);
+
+        return { ok: result, summary: summary(boardPath) };
+      },
+      async addDatedEntry(boardPath: string, itemId: string) {
+        const result = withItem(boardPath, itemId, async (ctx: any, found: any) => {
+          await addDatedEntryToLinkedNote({
+            app: plugin.app,
+            stateManager: ctx.stateManager,
+            boardModifiers: getBoardModifiers(ctx.view, ctx.stateManager),
+            item: found.item,
+          });
+        });
+
+        if (result && (result as any).ok === false) return result;
+
+        await wait(900);
+
+        return { ok: true, summary: summary(boardPath) };
+      },
+      async archiveItem(boardPath: string, itemId: string) {
+        const result = withItem(boardPath, itemId, (ctx: any, found: any) => {
+          getBoardModifiers(ctx.view, ctx.stateManager).archiveItem(found.path as any);
+
+          return true;
+        });
+
+        if (result && (result as any).ok === false) return result;
+
+        await wait(700);
+
+        return { ok: true, summary: summary(boardPath) };
+      },
+      async setSetting(key: string, value: any) {
+        (plugin.settings as any)[key] = value;
+        await plugin.saveSettings();
+        plugin.stateManagers.forEach((stateManager) => stateManager.forceRefresh());
+        await wait(500);
+
+        return true;
+      },
+    };
   }
 
   registerMonkeyPatches() {
