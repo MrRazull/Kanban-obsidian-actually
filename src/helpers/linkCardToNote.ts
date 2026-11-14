@@ -10,7 +10,7 @@ import type { Board, Item } from 'src/components/types';
 import type { Path } from 'src/dnd/types';
 
 import { buildHeadingLink, findFirstInternalLink, appendLinkToCardTitle } from './cardLinks';
-import { appendDatedBlock, parseHeadings } from './noteBlocks';
+import { appendDatedBlock } from './noteBlocks';
 
 const inFlight = new Set<string>();
 
