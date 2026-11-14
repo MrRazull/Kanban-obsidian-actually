@@ -14,9 +14,11 @@ export function DndScope({ id, children }: ScopeProps) {
 
   Preact.useEffect(() => {
     return () => {
-      scrollStateManager.unmountScope(id);
+      // K09: снимаем именно вычисленный scopeId. Раньше cleanup получал `id`,
+      // а без явного id (панель настроек, popout) там undefined — scope утекал.
+      scrollStateManager.unmountScope(scopeId);
     };
-  }, [id]);
+  }, [scopeId, scrollStateManager]);
 
   return <ScopeIdContext.Provider value={scopeId}>{children}</ScopeIdContext.Provider>;
 }

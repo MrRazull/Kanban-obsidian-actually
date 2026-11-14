@@ -14,18 +14,25 @@ const outdir = path.join(here, '.build');
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir, { recursive: true });
 
+// Плоские имена: тесты импортируют `./.build/<name>.js`, поэтому outbase
+// общий (src) не подходит — набор файлов из разных подкаталогов ломал пути.
+const entries = {
+  templateVariables: 'src/helpers/templateVariables.ts',
+  notePaths: 'src/helpers/notePaths.ts',
+  boardLookup: 'src/helpers/boardLookup.ts',
+  noteCreationFlow: 'src/helpers/noteCreationFlow.ts',
+  archiveLimit: 'src/helpers/archiveLimit.ts',
+  cardLinks: 'src/helpers/cardLinks.ts',
+  noteBlocks: 'src/helpers/noteBlocks.ts',
+  entityClone: 'src/helpers/entityClone.ts',
+  linkTargets: 'src/helpers/linkTargets.ts',
+  ScrollStateManager: 'src/dnd/managers/ScrollStateManager.ts',
+};
+
 await build({
-  entryPoints: [
-    path.join(root, 'src/helpers/templateVariables.ts'),
-    path.join(root, 'src/helpers/notePaths.ts'),
-    path.join(root, 'src/helpers/boardLookup.ts'),
-    path.join(root, 'src/helpers/noteCreationFlow.ts'),
-    path.join(root, 'src/helpers/archiveLimit.ts'),
-    path.join(root, 'src/helpers/cardLinks.ts'),
-    path.join(root, 'src/helpers/noteBlocks.ts'),
-    path.join(root, 'src/helpers/entityClone.ts'),
-    path.join(root, 'src/helpers/linkTargets.ts'),
-  ],
+  entryPoints: Object.fromEntries(
+    Object.entries(entries).map(([name, rel]) => [name, path.join(root, rel)])
+  ),
   outdir,
   bundle: true,
   format: 'esm',

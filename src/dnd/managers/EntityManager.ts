@@ -123,14 +123,24 @@ export class EntityManager {
 
   destroy() {
     if (!this.mounted) return;
-    this.mounted = true;
+
+    // K09: флаг снимается ДО отписки, иначе повторный destroy (StrictMode,
+    // закрытие popout/панели настроек) отписывал те же observers ещё раз.
+    this.mounted = false;
+
     this.dndManager.unobserveResize(this.measureNode);
     this.sortManager?.unregisterSortable(this.entityId);
     this.scrollParent?.unregisterObserverHandler(this.entityId, this.measureNode);
+
     if (this.entityNode) {
       this.dndManager.unregisterHitboxEntity(this.entityId, getParentWindow(this.entityNode));
     }
+
     this.parent?.children.delete(this.entityId);
+    this.children.clear();
+    this.sortManager = null;
+    this.scrollParent = null;
+    this.parent = null;
   }
 
   getPath(): Path {
