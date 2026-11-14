@@ -291,6 +291,18 @@ const lang: Partial<Lang> = {
   'Unable to find': 'Невозможно найти',
   'Open in default app': 'Открыть в приложении по умолчанию',
 
+  // helpers/linkCardToNote.ts
+  'Link card to existing note': 'Связать карточку с заметкой',
+  'Add dated entry to linked note': 'Добавить запись в связанную заметку',
+  'Choose a note': 'Выберите заметку',
+  'Choose a section (optional)': 'Выберите раздел (необязательно)',
+  'No section': 'Без раздела',
+  'This card is already linked to that note': 'Карточка уже связана с этой заметкой',
+  'Adding a dated entry is already in progress': 'Запись уже добавляется',
+  'This card has no linked note yet': 'У карточки ещё нет связанной заметки',
+  'Linked note was not found or is not a regular note': 'Связанная заметка не найдена или не является обычной заметкой',
+  'Automatic insert is unsafe here: the file ends inside code or comment': 'Автоматическая вставка небезопасна: файл заканчивается внутри кода или комментария',
+
   // helpers/createNoteFromCard.ts
   'Creating a note from this card is already in progress':
     'Заметка по этой карточке уже создаётся',

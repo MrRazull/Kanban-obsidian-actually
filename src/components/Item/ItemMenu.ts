@@ -5,6 +5,10 @@ import { StateManager } from 'src/StateManager';
 import { Path } from 'src/dnd/types';
 import { moveEntity } from 'src/dnd/util/data';
 import { createNoteFromCard } from 'src/helpers/createNoteFromCard';
+import {
+  addDatedEntryToLinkedNote,
+  startLinkCardToNote,
+} from 'src/helpers/linkCardToNote';
 import { t } from 'src/lang/helpers';
 
 import { BoardModifiers } from '../../helpers/boardModifiers';
@@ -56,6 +60,32 @@ export function useItemMenu({
                 stateManager,
                 boardModifiers,
                 path,
+                item,
+              });
+            });
+        })
+        .addItem((i) => {
+          // F1: обычная Markdown-ссылка на существующую заметку или раздел.
+          i.setIcon('lucide-link-2')
+            .setTitle(t('Link card to existing note'))
+            .onClick(() => {
+              startLinkCardToNote({
+                app: stateManager.app,
+                stateManager,
+                boardModifiers,
+                item,
+              });
+            });
+        })
+        .addItem((i) => {
+          // F2: датированный блок в связанную заметку, без анкеты.
+          i.setIcon('lucide-calendar-plus')
+            .setTitle(t('Add dated entry to linked note'))
+            .onClick(async () => {
+              await addDatedEntryToLinkedNote({
+                app: stateManager.app,
+                stateManager,
+                boardModifiers,
                 item,
               });
             });

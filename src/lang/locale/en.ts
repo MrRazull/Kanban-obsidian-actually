@@ -292,6 +292,18 @@ const en = {
   'Unable to find': 'Unable to find',
   'Open in default app': 'Open in default app',
 
+  // helpers/linkCardToNote.ts
+  'Link card to existing note': 'Link card to existing note',
+  'Add dated entry to linked note': 'Add dated entry to linked note',
+  'Choose a note': 'Choose a note',
+  'Choose a section (optional)': 'Choose a section (optional)',
+  'No section': 'No section',
+  'This card is already linked to that note': 'This card is already linked to that note',
+  'Adding a dated entry is already in progress': 'Adding a dated entry is already in progress',
+  'This card has no linked note yet': 'This card has no linked note yet',
+  'Linked note was not found or is not a regular note': 'Linked note was not found or is not a regular note',
+  'Automatic insert is unsafe here: the file ends inside code or comment': 'Automatic insert is unsafe here: the file ends inside code or comment',
+
   // helpers/createNoteFromCard.ts
   'Creating a note from this card is already in progress':
     'Creating a note from this card is already in progress',
