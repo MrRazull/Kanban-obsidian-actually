@@ -5,6 +5,7 @@ import { parseYaml } from 'obsidian';
 import { KanbanSettings, settingKeyLookup } from 'src/Settings';
 import { StateManager } from 'src/StateManager';
 import { getNormalizedPath } from 'src/helpers/renderMarkdown';
+import { isResolvableNoteTarget, splitLinkTarget } from 'src/helpers/linkTargets';
 
 import { frontmatterKey, getLinkedPageMetadata } from './common';
 import { blockidExtension, blockidFromMarkdown } from './extensions/blockid';
@@ -129,25 +130,29 @@ function getMdastExtensions(stateManager: StateManager) {
       }
     }),
     internalMarkdownLinks((node, isEmbed) => {
-      if (!node.url || /:\/\//.test(node.url) || !/.md$/.test(node.url)) {
+      // K04: цель разбирается на путь/заголовок/block-id. Раньше принималась
+      // только строка, оканчивающаяся на `.md`, поэтому `[[Заметка.md#Раздел]]`
+      // и `[[Заметка.md^блок]]` теряли fileAccessor, а битый percent-encoding
+      // (`decodeURIComponent`) ронял разбор всей доски.
+      const target = splitLinkTarget(node.url);
+
+      if (!isResolvableNoteTarget(target)) {
         return;
       }
 
-      const file = stateManager.app.metadataCache.getFirstLinkpathDest(
-        decodeURIComponent(node.url),
-        stateManager.file.path
-      );
+      const file = stateManager.app.metadataCache.getFirstLinkpathDest(target.path, stateManager.file.path);
 
       if (isEmbed) {
         node.type = 'embedLink';
         node.fileAccessor = {
-          target: decodeURIComponent(node.url),
+          target: target.raw,
           isEmbed: true,
-          stats: file.stat,
+          // Цель может отсутствовать: embed не должен ломать доску.
+          stats: file ? file.stat : undefined,
         } as FileAccessor;
       } else {
         node.fileAccessor = {
-          target: decodeURIComponent(node.url),
+          target: target.raw,
           isEmbed: false,
         } as FileAccessor;
 

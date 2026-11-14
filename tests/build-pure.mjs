@@ -24,6 +24,7 @@ await build({
     path.join(root, 'src/helpers/cardLinks.ts'),
     path.join(root, 'src/helpers/noteBlocks.ts'),
     path.join(root, 'src/helpers/entityClone.ts'),
+    path.join(root, 'src/helpers/linkTargets.ts'),
   ],
   outdir,
   bundle: true,

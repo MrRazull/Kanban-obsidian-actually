@@ -827,6 +827,9 @@ export default class KanbanPlugin extends Plugin {
           items: (lane.children || []).map((item: any) => ({
             id: item.id,
             title: item.data.titleRaw,
+            // K04: видно, распознана ли ссылка на заметку и как записана её цель.
+            linked: !!item.data.metadata?.fileAccessor,
+            target: item.data.metadata?.fileAccessor?.target ?? null,
           })),
         })),
         maxArchiveSize: ctx.stateManager.getSetting('max-archive-size'),
