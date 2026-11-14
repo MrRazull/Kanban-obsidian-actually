@@ -15,6 +15,7 @@ import {
   getDefaultDateFormat,
   getDefaultTimeFormat,
 } from './components/helpers';
+import { parseArchiveLimit } from './helpers/archiveLimit';
 import {
   DataKey,
   DateColor,
@@ -415,29 +416,36 @@ export class SettingsManager {
         const [value, globalValue] = this.getSetting('max-archive-size', local);
 
         text.inputEl.setAttr('type', 'number');
-        text.inputEl.placeholder = `${globalValue ? globalValue : '-1'} (default)`;
-        text.inputEl.value = value ? value.toString() : '';
+        // K08: nullish-проверка, чтобы явный 0 отображался, а не выглядел пустым.
+        text.inputEl.placeholder = `${globalValue !== undefined && globalValue !== null ? globalValue : -1} (default)`;
+        text.inputEl.value = value !== undefined && value !== null ? value.toString() : '';
 
         text.onChange((val) => {
-          if (val && numberRegEx.test(val)) {
-            text.inputEl.removeClass('error');
+          const trimmed = (val || '').trim();
 
+          if (!trimmed) {
+            text.inputEl.removeClass('error');
+            this.applySettingsUpdate({ $unset: ['max-archive-size'] });
+            return;
+          }
+
+          // K08: свой integer-парсер архива; дроби и отрицательные (кроме -1)
+          // отклоняются, чтобы опечатка не удаляла карточки.
+          const parsed = parseArchiveLimit(trimmed);
+
+          if (parsed !== undefined) {
+            text.inputEl.removeClass('error');
             this.applySettingsUpdate({
               'max-archive-size': {
-                $set: parseInt(val),
+                $set: parsed,
               },
             });
 
             return;
           }
 
-          if (val) {
-            text.inputEl.addClass('error');
-          }
-
-          this.applySettingsUpdate({
-            $unset: ['max-archive-size'],
-          });
+          text.inputEl.addClass('error');
+          this.applySettingsUpdate({ $unset: ['max-archive-size'] });
         });
       });
 

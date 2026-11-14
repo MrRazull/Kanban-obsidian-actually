@@ -18,6 +18,8 @@ import {
 import { generateInstanceId } from '../components/helpers';
 import { Board, DataTypes, Item, Lane } from '../components/types';
 
+import { appendAndLimitArchive } from './archiveLimit';
+
 export interface BoardModifiers {
   appendItems: (path: Path, items: Item[]) => void;
   prependItems: (path: Path, items: Item[]) => void;
@@ -160,9 +162,14 @@ export function getBoardModifiers(view: KanbanView, stateManager: StateManager):
             data: {
               settings: { 'list-collapse': { $set: op(collapseState) } },
               archive: {
-                $unshift: stateManager.getSetting('archive-with-date')
-                  ? items.map(appendArchiveDate)
-                  : items,
+                // K08: новый пакет добавляется в конец, затем применяется лимит.
+                $set: appendAndLimitArchive(
+                  boardData.data.archive,
+                  stateManager.getSetting('archive-with-date')
+                    ? items.map(appendArchiveDate)
+                    : items,
+                  stateManager.getSetting('max-archive-size')
+                ),
               },
             },
           });
@@ -188,9 +195,14 @@ export function getBoardModifiers(view: KanbanView, stateManager: StateManager):
             {
               data: {
                 archive: {
-                  $unshift: stateManager.getSetting('archive-with-date')
-                    ? items.map(appendArchiveDate)
-                    : items,
+                  // K08: тот же порядок добавления и тот же лимит, что и в меню карточки.
+                  $set: appendAndLimitArchive(
+                    boardData.data.archive,
+                    stateManager.getSetting('archive-with-date')
+                      ? items.map(appendArchiveDate)
+                      : items,
+                    stateManager.getSetting('max-archive-size')
+                  ),
                 },
               },
             }
@@ -224,9 +236,13 @@ export function getBoardModifiers(view: KanbanView, stateManager: StateManager):
             {
               data: {
                 archive: {
-                  $unshift: stateManager.getSetting('archive-with-date')
-                    ? completed.map(appendArchiveDate)
-                    : completed,
+                  $set: appendAndLimitArchive(
+                    boardData.data.archive,
+                    stateManager.getSetting('archive-with-date')
+                      ? completed.map(appendArchiveDate)
+                      : completed,
+                    stateManager.getSetting('max-archive-size')
+                  ),
                 },
               },
             }
@@ -308,9 +324,12 @@ export function getBoardModifiers(view: KanbanView, stateManager: StateManager):
           return update(removeEntity(boardData, path), {
             data: {
               archive: {
-                $push: [
-                  stateManager.getSetting('archive-with-date') ? appendArchiveDate(item) : item,
-                ],
+                // K08: одиночная карточка проходит тот же лимит, что и пакеты.
+                $set: appendAndLimitArchive(
+                  boardData.data.archive,
+                  [stateManager.getSetting('archive-with-date') ? appendArchiveDate(item) : item],
+                  stateManager.getSetting('max-archive-size')
+                ),
               },
             },
           });

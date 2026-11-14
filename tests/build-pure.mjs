@@ -20,6 +20,7 @@ await build({
     path.join(root, 'src/helpers/notePaths.ts'),
     path.join(root, 'src/helpers/boardLookup.ts'),
     path.join(root, 'src/helpers/noteCreationFlow.ts'),
+    path.join(root, 'src/helpers/archiveLimit.ts'),
   ],
   outdir,
   bundle: true,

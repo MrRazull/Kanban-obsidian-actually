@@ -1,6 +1,5 @@
 import animateScrollTo from 'animated-scroll-to';
 import classcat from 'classcat';
-import update from 'immutability-helper';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/compat';
 import { KanbanView } from 'src/KanbanView';
 import { StateManager } from 'src/StateManager';
@@ -61,7 +60,6 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   );
 
   const filePath = stateManager.file.path;
-  const maxArchiveLength = stateManager.useSetting('max-archive-size');
   const dateColors = stateManager.useSetting('date-colors');
   const tagColors = stateManager.useSetting('tag-colors');
   const boardView = view.useViewState(frontmatterKey);
@@ -145,23 +143,10 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
     };
   }, [searchQuery, view]);
 
-  useEffect(() => {
-    if (maxArchiveLength === undefined || maxArchiveLength === -1) {
-      return;
-    }
-
-    if (typeof maxArchiveLength === 'number' && boardData?.data.archive.length > maxArchiveLength) {
-      stateManager.setState((board) =>
-        update(board, {
-          data: {
-            archive: {
-              $set: board.data.archive.slice(maxArchiveLength * -1),
-            },
-          },
-        })
-      );
-    }
-  }, [boardData?.data.archive.length, maxArchiveLength]);
+  // K08: политика лимита архива живёт в appendAndLimitArchive и применяется в
+  // момент архивирования. Отдельная «тихая» подрезка при каждом рендере доски
+  // удалена: она конкурировала с добавлением пакета и могла удалить только что
+  // архивированную карточку без явного действия пользователя.
 
   const boardModifiers = useMemo(() => {
     return getBoardModifiers(view, stateManager);
