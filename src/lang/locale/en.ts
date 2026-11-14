@@ -292,6 +292,17 @@ const en = {
   'Unable to find': 'Unable to find',
   'Open in default app': 'Open in default app',
 
+  // helpers/createNoteFromCard.ts
+  'Creating a note from this card is already in progress':
+    'Creating a note from this card is already in progress',
+  'Template file not found': 'Template file not found',
+  'This template uses Templater (<% %>), which is not supported here. Create the note manually and insert the template.':
+    'This template uses Templater (<% %>), which is not supported here. Create the note manually and insert the template.',
+  'Could not find a free file name in the target folder':
+    'Could not find a free file name in the target folder',
+  'The card could not be linked automatically. The note was created: ':
+    'The card could not be linked automatically. The note was created: ',
+
   // components/Editor/MarkdownEditor.tsx
   Submit: 'Submit',
 };

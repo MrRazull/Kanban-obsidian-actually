@@ -291,6 +291,17 @@ const lang: Partial<Lang> = {
   'Unable to find': 'Невозможно найти',
   'Open in default app': 'Открыть в приложении по умолчанию',
 
+  // helpers/createNoteFromCard.ts
+  'Creating a note from this card is already in progress':
+    'Заметка по этой карточке уже создаётся',
+  'Template file not found': 'Файл шаблона не найден',
+  'This template uses Templater (<% %>), which is not supported here. Create the note manually and insert the template.':
+    'Шаблон использует Templater (<% %>) — это не поддерживается. Создайте заметку вручную и вставьте шаблон.',
+  'Could not find a free file name in the target folder':
+    'Не удалось подобрать свободное имя файла в целевой папке',
+  'The card could not be linked automatically. The note was created: ':
+    'Не удалось автоматически связать карточку. Заметка создана: ',
+
   // components/Editor/MarkdownEditor.tsx
   Submit: 'Сохранить',
 };

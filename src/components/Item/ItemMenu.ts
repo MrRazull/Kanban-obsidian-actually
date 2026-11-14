@@ -1,13 +1,14 @@
 import update from 'immutability-helper';
-import { Menu, Platform, TFile, TFolder } from 'obsidian';
+import { Menu, Platform } from 'obsidian';
 import { Dispatch, StateUpdater, useCallback } from 'preact/hooks';
 import { StateManager } from 'src/StateManager';
 import { Path } from 'src/dnd/types';
 import { moveEntity } from 'src/dnd/util/data';
+import { createNoteFromCard } from 'src/helpers/createNoteFromCard';
 import { t } from 'src/lang/helpers';
 
 import { BoardModifiers } from '../../helpers/boardModifiers';
-import { applyTemplate, escapeRegExpStr, generateInstanceId } from '../helpers';
+import { escapeRegExpStr, generateInstanceId } from '../helpers';
 import { EditState, Item } from '../types';
 import {
   constructDatePicker,
@@ -15,13 +16,6 @@ import {
   constructMenuTimePickerOnChange,
   constructTimePicker,
 } from './helpers';
-
-const illegalCharsRegEx = /[\\/:"*?<>|]+/g;
-const embedRegEx = /!?\[\[([^\]]*)\.[^\]]+\]\]/g;
-const wikilinkRegEx = /!?\[\[([^\]]*)\]\]/g;
-const mdLinkRegEx = /!?\[([^\]]*)\]\([^)]*\)/g;
-const tagRegEx = /#([^\u2000-\u206F\u2E00-\u2E7F'!"#$%&()*+,.:;<=>?@^`{|}~[\]\\\s\n\r]+)/g;
-const condenceWhiteSpaceRE = /\s+/g;
 
 interface UseItemMenuParams {
   setEditState: Dispatch<StateUpdater<EditState>>;
@@ -55,54 +49,15 @@ export function useItemMenu({
           i.setIcon('lucide-file-plus-2')
             .setTitle(t('New note from card'))
             .onClick(async () => {
-              const prevTitle = item.data.titleRaw.split('\n')[0].trim();
-              const sanitizedTitle = prevTitle
-                .replace(embedRegEx, '$1')
-                .replace(wikilinkRegEx, '$1')
-                .replace(mdLinkRegEx, '$1')
-                .replace(tagRegEx, '$1')
-                .replace(illegalCharsRegEx, ' ')
-                .trim()
-                .replace(condenceWhiteSpaceRE, ' ');
-
-              const newNoteFolder = stateManager.getSetting('new-note-folder');
-              const newNoteTemplatePath = stateManager.getSetting('new-note-template');
-
-              // Resolve the target folder, validating that a configured path
-              // actually points to an existing TFolder. Falls back to the board's
-              // default parent when the configured folder is missing, stale, or
-              // accidentally points to a file (see upstream issue #996 / PR #1228).
-              let targetFolder: TFolder;
-              if (newNoteFolder) {
-                const resolved = stateManager.app.vault.getAbstractFileByPath(newNoteFolder as string);
-                if (resolved instanceof TFolder) {
-                  targetFolder = resolved;
-                } else {
-                  targetFolder = stateManager.app.fileManager.getNewFileParent(stateManager.file.path);
-                }
-              } else {
-                targetFolder = stateManager.app.fileManager.getNewFileParent(stateManager.file.path);
-              }
-
-              const newFile = (await (stateManager.app.fileManager as any).createNewMarkdownFile(
-                targetFolder,
-                sanitizedTitle
-              )) as TFile;
-
-              const newLeaf = stateManager.app.workspace.splitActiveLeaf();
-
-              await newLeaf.openFile(newFile);
-
-              stateManager.app.workspace.setActiveLeaf(newLeaf, false, true);
-
-              await applyTemplate(stateManager, newNoteTemplatePath as string | undefined);
-
-              const newTitleRaw = item.data.titleRaw.replace(
-                prevTitle,
-                stateManager.app.fileManager.generateMarkdownLink(newFile, stateManager.file.path)
-              );
-
-              boardModifiers.updateItem(path, stateManager.updateItemContent(item, newTitleRaw));
+              // K01: содержимое шаблона готовится до создания файла, цель записи
+              // не выбирается через активную вкладку (см. createNoteFromCard).
+              await createNoteFromCard({
+                app: stateManager.app,
+                stateManager,
+                boardModifiers,
+                path,
+                item,
+              });
             });
         })
         .addItem((i) => {

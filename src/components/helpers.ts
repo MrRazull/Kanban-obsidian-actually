@@ -1,5 +1,5 @@
 import update from 'immutability-helper';
-import { App, MarkdownView, TFile, moment } from 'obsidian';
+import { App, moment } from 'obsidian';
 import Preact, { Dispatch, RefObject, useEffect } from 'preact/compat';
 import { StateUpdater, useMemo } from 'preact/hooks';
 import { StateManager } from 'src/StateManager';
@@ -109,62 +109,6 @@ export function useIMEInputProps() {
       return isComposingRef.current;
     },
   };
-}
-
-export const templaterDetectRegex = /<%/;
-
-export async function applyTemplate(stateManager: StateManager, templatePath?: string) {
-  const templateFile = templatePath
-    ? stateManager.app.vault.getAbstractFileByPath(templatePath)
-    : null;
-
-  if (templateFile && templateFile instanceof TFile) {
-    const activeView = app.workspace.getActiveViewOfType(MarkdownView);
-
-    try {
-      // Force the view to source mode, if needed
-      if (activeView?.getMode() !== 'source') {
-        await activeView.setState(
-          {
-            ...activeView.getState(),
-            mode: 'source',
-          },
-          { history: false }
-        );
-      }
-
-      const { templatesEnabled, templaterEnabled, templatesPlugin, templaterPlugin } =
-        getTemplatePlugins(stateManager.app);
-
-      const templateContent = await stateManager.app.vault.read(templateFile);
-
-      // If both plugins are enabled, attempt to detect templater first
-      if (templatesEnabled && templaterEnabled) {
-        if (templaterDetectRegex.test(templateContent)) {
-          return await templaterPlugin.append_template_to_active_file(templateFile);
-        }
-
-        return await templatesPlugin.instance.insertTemplate(templateFile);
-      }
-
-      if (templatesEnabled) {
-        return await templatesPlugin.instance.insertTemplate(templateFile);
-      }
-
-      if (templaterEnabled) {
-        return await templaterPlugin.append_template_to_active_file(templateFile);
-      }
-
-      // No template plugins enabled so we can just append the template to the doc
-      await stateManager.app.vault.modify(
-        stateManager.app.workspace.getActiveFile(),
-        templateContent
-      );
-    } catch (e) {
-      console.error(e);
-      stateManager.setError(e);
-    }
-  }
 }
 
 export function getDefaultDateFormat(app: App) {

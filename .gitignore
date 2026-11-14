@@ -15,3 +15,6 @@ dist
 test-vault/
 main.js
 styles.css
+
+# Сборка чистых модулей для node --test
+tests/.build/
