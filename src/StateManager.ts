@@ -184,12 +184,22 @@ export class StateManager {
     const [state, setState] = useState(this.state);
 
     useEffect(() => {
-      this.stateReceivers.push((state) => setState(state));
+      // K02: подписываем и снимаем один и тот же объект функции. Раньше
+      // регистрировалась обёртка, а remove вызывался с setState — подписка
+      // оставалась жить после unmount и росла с каждым монтированием.
+      const receiver = (next: Board) => setState(next);
+
+      this.stateReceivers.push(receiver);
       setState(this.state);
+
       return () => {
-        this.stateReceivers.remove(setState);
+        const index = this.stateReceivers.indexOf(receiver);
+
+        if (index !== -1) {
+          this.stateReceivers.splice(index, 1);
+        }
       };
-    }, []);
+    }, [this]);
 
     return state;
   }
@@ -207,9 +217,19 @@ export class StateManager {
       }
 
       return () => {
-        this.settingsNotifiers.get(key).remove(receiver);
+        // K02: cleanup безопасен и повторно, и после удаления ключа.
+        const notifiers = this.settingsNotifiers.get(key);
+        const index = notifiers ? notifiers.indexOf(receiver) : -1;
+
+        if (index !== -1) {
+          notifiers.splice(index, 1);
+        }
+
+        if (notifiers && notifiers.length === 0) {
+          this.settingsNotifiers.delete(key);
+        }
       };
-    }, []);
+    }, [this, key]);
 
     return state;
   }

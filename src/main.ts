@@ -877,6 +877,27 @@ export default class KanbanPlugin extends Plugin {
         return false;
       },
       summary,
+      /** K02: число живых подписок на состояние — для проверки cleanup. */
+      receivers(boardPath: string) {
+        const ctx = boardContext(boardPath);
+
+        return ctx ? (ctx.stateManager as any).stateReceivers.length : -1;
+      },
+      notifiers(key: string) {
+        let total = 0;
+
+        plugin.stateManagers.forEach((stateManager: any) => {
+          total += (stateManager.settingsNotifiers.get(key) || []).length;
+        });
+
+        return total;
+      },
+      async closeBoards() {
+        app.workspace.detachLeavesOfType(kanbanViewType);
+        await wait(600);
+
+        return true;
+      },
       async createNoteFromCard(boardPath: string, itemId: string) {
         const result = withItem(boardPath, itemId, async (ctx: any, found: any) => {
           await createNoteFromCard({
