@@ -28,6 +28,7 @@ const entries = {
   linkTargets: 'src/helpers/linkTargets.ts',
   promiseQueue: 'src/helpers/promiseQueue.ts',
   util: 'src/helpers/util.ts',
+  taskStatus: 'src/helpers/taskStatus.ts',
   ScrollStateManager: 'src/dnd/managers/ScrollStateManager.ts',
 };
 

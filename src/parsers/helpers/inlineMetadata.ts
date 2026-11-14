@@ -52,6 +52,7 @@ import { TFile } from 'obsidian';
 import { RRule } from 'rrule';
 import { Item } from 'src/components/types';
 import { t } from 'src/lang/helpers';
+import { collectDoneSymbols, isDoneSymbol } from 'src/helpers/taskStatus';
 
 export enum Priority {
   Highest = '0',
@@ -192,6 +193,20 @@ export function getTaskStatusDone(): string {
   if (!done) return 'x';
 
   return done.symbol;
+}
+
+/**
+ * K10: все символы, означающие «уже завершено». Один DONE-символ нужен только
+ * для отметки нового завершения; для проверки существующей карточки берём все
+ * зарегистрированные DONE-символы схемы Tasks.
+ */
+export function getTaskDoneSymbols(): string[] {
+  return collectDoneSymbols(getTasksPluginSettings()?.statusSettings);
+}
+
+/** Единый predicate «карточка уже завершена» для архивации, сортировки и переноса. */
+export function isTaskCheckCharDone(checkChar: string | undefined | null): boolean {
+  return isDoneSymbol(checkChar, getTaskDoneSymbols());
 }
 
 export function getTaskStatusPreDone(): string {

@@ -4,7 +4,7 @@ import { Dispatch, StateUpdater, useContext, useEffect, useMemo, useState } from
 import { Path } from 'src/dnd/types';
 import { defaultSort } from 'src/helpers/util';
 import { t } from 'src/lang/helpers';
-import { getTaskStatusDone, lableToName } from 'src/parsers/helpers/inlineMetadata';
+import { getTaskStatusDone, isTaskCheckCharDone, lableToName } from 'src/parsers/helpers/inlineMetadata';
 
 import { anyToString } from '../Item/MetadataTable';
 import { KanbanContext } from '../context';
@@ -206,7 +206,7 @@ export function useSettingsMenu({ setEditState, path, lane }: UseSettingsMenuPar
 
         lane.children.forEach((item) => {
           const target =
-            item.data.checked && item.data.checkChar === getTaskStatusDone()
+            item.data.checked && isTaskCheckCharDone(item.data.checkChar)
               ? completed
               : incomplete;
           target.push(item);

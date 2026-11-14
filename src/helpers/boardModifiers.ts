@@ -4,7 +4,7 @@ import { moment } from 'obsidian';
 import { KanbanView } from 'src/KanbanView';
 import { StateManager } from 'src/StateManager';
 import { Path } from 'src/dnd/types';
-import { getTaskStatusDone } from 'src/parsers/helpers/inlineMetadata';
+import { isTaskCheckCharDone } from 'src/parsers/helpers/inlineMetadata';
 import {
   appendEntities,
   getEntityFromPath,
@@ -44,7 +44,7 @@ export interface BoardModifiers {
 
 export function getBoardModifiers(view: KanbanView, stateManager: StateManager): BoardModifiers {
   const isCompletedItem = (item: Item) =>
-    item.data.checked && item.data.checkChar === getTaskStatusDone();
+    item.data.checked && isTaskCheckCharDone(item.data.checkChar);
 
   const appendArchiveDate = (item: Item) => {
     const archiveDateFormat = stateManager.getSetting('archive-date-format');
