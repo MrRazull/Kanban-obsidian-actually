@@ -12,9 +12,10 @@ import {
 import { Droppable, useNestedEntityPath } from 'src/dnd/components/Droppable';
 import { DndManagerContext } from 'src/dnd/components/context';
 import { useDragHandle } from 'src/dnd/managers/DragManager';
+import { getAdjacentCardIndex, shouldHandleCardArrow } from 'src/helpers/cardNavigation';
 import { frontmatterKey } from 'src/parsers/common';
 
-import { KanbanContext, SearchContext } from '../context';
+import { KanbanContext, CardFilterContext, SearchContext } from '../context';
 import { c } from '../helpers';
 import { EditState, EditingState, Item, isEditing } from '../types';
 import { ItemCheckbox } from './ItemCheckbox';
@@ -29,6 +30,7 @@ export interface DraggableItemProps {
   itemIndex: number;
   isStatic?: boolean;
   shouldMarkItemsComplete?: boolean;
+  listItem?: boolean;
 }
 
 export interface ItemInnerProps {
@@ -149,6 +151,47 @@ export const DraggableItem = memo(function DraggableItem(props: DraggableItemPro
   const isMatch = search?.query ? innerProps.item.data.titleSearch.includes(search.query) : false;
   const classModifiers: string[] = getItemClassModifiers(innerProps.item);
 
+  // B6.5 шаг 4b: ↑/↓ переводят фокус между карточками внутри своей колонки.
+  // Логика «наше ли это событие» и «какой индекс следующий» — чистая, в
+  // helpers/cardNavigation; здесь только поиск списка в DOM и перевод фокуса.
+  const onKeyDown = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+
+    const direction = shouldHandleCardArrow({
+      key: e.key,
+      isComposing: (e as KeyboardEvent & { isComposing?: boolean }).isComposing,
+      keyCode: e.keyCode,
+      altKey: e.altKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      shiftKey: e.shiftKey,
+      targetTagName: target?.tagName,
+      // Редактор карточки — contenteditable-блок CodeMirror, а не input/textarea,
+      // поэтому стрелки внутри него надо распознать отдельно, иначе фокус
+      // уедет на соседнюю карточку вместо движения каретки.
+      targetIsEditable: !!target?.isContentEditable,
+    });
+
+    if (!direction) return;
+
+    const wrapper = measureRef.current;
+    const list = wrapper?.closest('[role="list"]');
+
+    if (!list || !wrapper) return;
+
+    const cards = Array.from(list.querySelectorAll(':scope > [role="listitem"]'));
+    const nextIndex = getAdjacentCardIndex(cards.indexOf(wrapper), direction, cards.length);
+
+    // Границы списка: фокус остаётся на месте, но страница не должна
+    // прокручиваться от стрелки внутри списка карточек.
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (nextIndex === null) return;
+
+    (cards[nextIndex] as HTMLElement | null)?.focus();
+  };
+
   return (
     <div
       ref={(el) => {
@@ -156,6 +199,10 @@ export const DraggableItem = memo(function DraggableItem(props: DraggableItemPro
         bindHandle(el);
       }}
       className={c('item-wrapper')}
+      role={props.listItem ? 'listitem' : undefined}
+      tabIndex={props.listItem ? 0 : undefined}
+      data-item-id={props.listItem ? props.item.id : undefined}
+      onKeyDown={props.listItem ? onKeyDown : undefined}
     >
       <div ref={elementRef} className={classcat([c('item'), ...classModifiers])}>
         {props.isStatic ? (
@@ -189,19 +236,26 @@ interface ItemsProps {
 
 export const Items = memo(function Items({ isStatic, items, shouldMarkItemsComplete }: ItemsProps) {
   const search = useContext(SearchContext);
+  const cardFilter = useContext(CardFilterContext);
   const { view } = useContext(KanbanContext);
   const boardView = view.useViewState(frontmatterKey);
 
   return (
     <>
       {items.map((item, i) => {
-        return search?.query && !search.items.has(item) ? null : (
+        // B6.4: фильтр-пресет скрывает карточку только в отображении; сам item
+        // не меняется, поэтому файл доски остаётся прежним.
+        const hiddenBySearch = search?.query && !search.items.has(item);
+        const hiddenByFilter = cardFilter?.isActive && !cardFilter.matches(item);
+
+        return hiddenBySearch || hiddenByFilter ? null : (
           <DraggableItem
             key={boardView + item.id}
             item={item}
             itemIndex={i}
             shouldMarkItemsComplete={shouldMarkItemsComplete}
             isStatic={isStatic}
+            listItem
           />
         );
       })}

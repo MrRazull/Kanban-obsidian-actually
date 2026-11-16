@@ -84,13 +84,24 @@ export function LaneForm({ onNewLane, closeLaneForm }: LaneFormProps) {
       <div className={c('checkbox-wrapper')}>
         <div className={c('checkbox-label')}>{t('Mark cards in this list as complete')}</div>
         <div
+          role="checkbox"
+          aria-checked={shouldMarkAsComplete}
+          aria-label={t('Mark cards in this list as complete')}
+          tabIndex={0}
           onClick={() => setShouldMarkAsComplete(!shouldMarkAsComplete)}
+          onKeyDown={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              e.preventDefault();
+              setShouldMarkAsComplete(!shouldMarkAsComplete);
+            }
+          }}
           className={`checkbox-container ${shouldMarkAsComplete ? 'is-enabled' : ''}`}
         />
       </div>
       <div className={c('lane-input-actions')}>
         <button
           className={c('lane-action-add')}
+          aria-label={t('Add list')}
           onClick={() => {
             if (editorRef.current) {
               createLane(editorRef.current, editorRef.current.state.doc.toString());
@@ -99,7 +110,11 @@ export function LaneForm({ onNewLane, closeLaneForm }: LaneFormProps) {
         >
           {t('Add list')}
         </button>
-        <button className={c('lane-action-cancel')} onClick={closeLaneForm}>
+        <button
+          className={c('lane-action-cancel')}
+          aria-label={t('Done')}
+          onClick={closeLaneForm}
+        >
           {t('Done')}
         </button>
       </div>

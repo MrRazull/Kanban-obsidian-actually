@@ -8,6 +8,7 @@ import { getEntityFromPath } from 'src/dnd/util/data';
 import {
   InlineField,
   getTaskStatusDone,
+  isTaskCheckCharDone,
   getTaskStatusPreDone,
   toggleTask,
 } from 'src/parsers/helpers/inlineMetadata';

@@ -266,6 +266,7 @@ function TagSettings({ dataKeys, onChange }: TagSettingsProps) {
       </div>
       <button
         className={c('add-tag-color-button')}
+        aria-label={t('Add tag color')}
         onClick={() => {
           newKey();
         }}

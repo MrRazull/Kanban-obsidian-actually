@@ -18,10 +18,21 @@ import { KanbanSettings, KanbanSettingsTab } from './Settings';
 import { StateManager } from './StateManager';
 import { DateSuggest, TimeSuggest } from './components/Editor/suggest';
 import {
+  BoardStructureChoice,
   KanbanBoardStructure,
   KanbanStructureModal,
+  SaveBoardStructurePresetModal,
   getInitialBoardContent,
 } from './components/KanbanStructureModal';
+import {
+  BoardStructurePreset,
+  findPresetById,
+  makePresetId,
+  normalizeBoardStructurePresets,
+  normalizeContextTemplate,
+  normalizeLaneTitles,
+  normalizePresetFolder,
+} from './helpers/boardStructurePresets';
 import { getParentWindow } from './dnd/util/getWindow';
 import { getBoardModifiers } from './helpers/boardModifiers';
 import { createNoteFromCard } from './helpers/createNoteFromCard';
@@ -233,16 +244,18 @@ export default class KanbanPlugin extends Plugin {
     if (this.stateManagers.has(file)) {
       this.stateManagers.get(file).registerView(view, data, shouldParseData);
     } else {
-      this.stateManagers.set(
-        file,
-        new StateManager(
-          this.app,
-          view,
-          data,
-          () => this.stateManagers.delete(file),
-          () => this.settings
-        )
+      const manager = new StateManager(
+        this.app,
+        view,
+        data,
+        () => this.stateManagers.delete(file),
+        () => this.settings
       );
+
+      // B6.6: внешнее изменение доски сбрасывает историю отмены — предупреждаем.
+      manager.onHistoryInvalidated = (message) => new Notice(message);
+
+      this.stateManagers.set(file, manager);
     }
 
     reg.viewStateReceivers.forEach((fn) => fn(this.getKanbanViews(win)));
@@ -354,18 +367,127 @@ export default class KanbanPlugin extends Plugin {
     return content.length === 0 || /^\/[^\r\n]*$/.test(content);
   }
 
+  /** B6.3: пресеты структуры доски хранятся в настройках плагина (не в досках). */
+  getBoardStructurePresets(): BoardStructurePreset[] {
+    return normalizeBoardStructurePresets(this.settings['board-structure-presets']);
+  }
+
+  getBoardStructureFolder(): string {
+    return normalizePresetFolder(this.settings['board-structure-folder'] || '');
+  }
+
+  getBoardStructureContextTemplate(): string {
+    return normalizeContextTemplate(this.settings['board-structure-template'] || '');
+  }
+
+  getDefaultBoardStructurePreset(): BoardStructurePreset | null {
+    const id = this.settings['board-structure-default-preset'] || '';
+
+    if (!id) return null;
+
+    return findPresetById(this.getBoardStructurePresets(), id);
+  }
+
+  boardStructureContent(structure: KanbanBoardStructure, preset: BoardStructurePreset | null) {
+    return getInitialBoardContent(preset || structure, {
+      presets: this.getBoardStructurePresets(),
+      contextTemplate: this.getBoardStructureContextTemplate(),
+    });
+  }
+
+  /** Добавляет или обновляет пресет структуры доски. */
+  upsertBoardStructurePreset(name: string, lanes: string[]): BoardStructurePreset | null {
+    const titles = normalizeLaneTitles(lanes);
+    const cleanName = (name || '').replace(/\s+/g, ' ').trim();
+
+    if (!titles.length || !cleanName) return null;
+
+    const presets = this.getBoardStructurePresets();
+    const existing = presets.find(
+      (preset) => preset.name.toLocaleLowerCase() === cleanName.toLocaleLowerCase()
+    );
+    const preset: BoardStructurePreset = existing
+      ? { ...existing, name: cleanName, lanes: titles }
+      : {
+          id: makePresetId(cleanName, presets.map((item) => item.id)),
+          name: cleanName,
+          lanes: titles,
+        };
+
+    const next = existing
+      ? presets.map((item) => (item.id === existing.id ? preset : item))
+      : [...presets, preset];
+
+    this.settings['board-structure-presets'] = next;
+
+    return preset;
+  }
+
+  /**
+   * Создаёт отсутствующие папки на пути к файлу, начиная с корня vault.
+   * Obsidian сам не создаёт промежуточные папки при `vault.create`, поэтому
+   * путь из настроек (например, `Доски/B6.3/Работа.md`) падал с ENOENT.
+   */
+  private async ensureParentFolders(filePath: string) {
+    const segments = filePath.split('/').filter(Boolean);
+    segments.pop(); // последний сегмент — имя файла
+
+    let current = '';
+
+    for (const segment of segments) {
+      current = current ? `${current}/${segment}` : segment;
+
+      const existing = this.app.vault.getAbstractFileByPath(current);
+
+      if (existing instanceof TFolder) continue;
+      if (existing) throw new Error(`Path is not a folder: ${current}`);
+
+      await this.app.vault.createFolder(current);
+    }
+  }
+
+  /** Создаёт доску по пресету/встроенной структуре. Используется командой и приёмкой. */
+  async createBoardFromStructure(
+    boardPath: string,
+    presetOrKind: BoardStructurePreset | BoardStructureChoice['kind'] | null
+  ) {
+    const preset =
+      presetOrKind && typeof presetOrKind === 'object' ? presetOrKind : null;
+    const structure: KanbanBoardStructure = presetOrKind === 'empty' ? 'empty' : 'standard';
+    const content = this.boardStructureContent(structure, preset);
+
+    try {
+      const existing = this.app.vault.getAbstractFileByPath(boardPath);
+
+      if (existing instanceof TFile) {
+        await this.app.vault.modify(existing, content);
+      } else if (existing instanceof TFolder) {
+        return { ok: false, error: `Path is a folder: ${boardPath}` };
+      } else {
+        await this.ensureParentFolders(boardPath);
+        await this.app.vault.create(boardPath, content);
+      }
+
+      return { ok: true, content };
+    } catch (e) {
+      console.error('Error creating board from preset:', e);
+      return { ok: false, error: String(e) };
+    }
+  }
+
   private openConvertEmptyNoteModal(view: MarkdownView) {
     const { file, leaf } = view;
 
-    new KanbanStructureModal(this.app, (structure) => {
-      void this.convertEmptyNoteToKanban(file, leaf, structure);
+    new KanbanStructureModal(this.app, this.getBoardStructurePresets(), (structure, preset) => {
+      void this.convertEmptyNoteToKanban(file, leaf, structure, preset);
     }).open();
   }
 
   private async convertEmptyNoteToKanban(
     file: TFile,
     leaf: WorkspaceLeaf,
-    structure: KanbanBoardStructure
+    structure: KanbanBoardStructure,
+    preset: BoardStructurePreset | null = null
   ) {
     const view = leaf.view instanceof MarkdownView ? leaf.view : null;
 
@@ -375,7 +497,7 @@ export default class KanbanPlugin extends Plugin {
     }
 
     try {
-      await this.app.vault.modify(file, getInitialBoardContent(structure));
+      await this.app.vault.modify(file, this.boardStructureContent(structure, preset));
       await this.setKanbanView(leaf);
     } catch (e) {
       console.error('Error creating Kanban board:', e);
@@ -383,10 +505,40 @@ export default class KanbanPlugin extends Plugin {
     }
   }
 
+  private openSaveBoardStructurePresetModal(view: KanbanView) {
+    const lanes = view.getBoard().children.map((lane: any) => lane.title);
+
+    new SaveBoardStructurePresetModal(
+      this.app,
+      lanes,
+      this.getBoardStructurePresets(),
+      (result) => {
+        if (!result) return;
+
+        const presets = this.getBoardStructurePresets().filter(
+          (preset) => preset.name.toLocaleLowerCase() !== result.name.toLocaleLowerCase()
+        );
+
+        this.settings['board-structure-presets'] = [...presets, result.preset];
+        void this.saveSettings();
+        new Notice(t('Board structure preset saved'));
+      },
+      this.getBoardStructureContextTemplate()
+    ).open();
+  }
+
   async newKanban(folder?: TFolder) {
-    const targetFolder = folder
+    const preset = this.getDefaultBoardStructurePreset();
+    const presetFolder = this.getBoardStructureFolder();
+    const baseFolder = folder
       ? folder
       : this.app.fileManager.getNewFileParent(app.workspace.getActiveFile()?.path || '');
+    const targetFolder =
+      !folder && presetFolder
+        ? this.app.vault.getAbstractFileByPath(presetFolder) instanceof TFolder
+          ? (this.app.vault.getAbstractFileByPath(presetFolder) as TFolder)
+          : baseFolder
+        : baseFolder;
 
     try {
       const kanban: TFile = await (app.fileManager as any).createNewMarkdownFile(
@@ -394,7 +546,10 @@ export default class KanbanPlugin extends Plugin {
         t('Untitled Kanban')
       );
 
-      await this.app.vault.modify(kanban, basicFrontmatter);
+      await this.app.vault.modify(
+        kanban,
+        this.boardStructureContent(preset ? 'standard' : 'empty', preset)
+      );
       await this.app.workspace.getLeaf().setViewState({
         type: kanbanViewType,
         state: { file: kanban.path },
@@ -627,6 +782,19 @@ export default class KanbanPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: 'save-board-structure-preset',
+      name: t('Save board structure as preset'),
+      checkCallback: (checking) => {
+        const activeView = app.workspace.getActiveViewOfType(KanbanView);
+
+        if (!activeView) return false;
+        if (checking) return true;
+
+        this.openSaveBoardStructurePresetModal(activeView);
+      },
+    });
+
+    this.addCommand({
       id: 'archive-completed-cards',
       name: t('Archive completed cards in active board'),
       checkCallback: (checking) => {
@@ -763,6 +931,58 @@ export default class KanbanPlugin extends Plugin {
         view.getBoardSettings();
       },
     });
+
+    // B6.6: undo/redo изменений доски. Пока открыт редактор карточки,
+    // комбинация отдаётся редактору, чтобы не ломать отмену ввода текста.
+    this.addCommand({
+      id: 'undo-board-change',
+      name: t('Undo board change'),
+      hotkeys: [{ modifiers: ['Mod'], key: 'Z' }],
+      checkCallback: (checking) => {
+        const view = app.workspace.getActiveViewOfType(KanbanView);
+
+        if (!view || view.activeEditor) return false;
+
+        const manager = this.stateManagers.get(view.file);
+
+        if (!manager?.canUndo()) return false;
+        if (checking) return true;
+
+        const label = manager.lastChangeLabel('undo');
+        manager.undoBoardChange().then((ok) => {
+          if (ok) {
+            new Notice(t('Undone: {{label}}').replace('{{label}}', label ?? ''));
+          } else {
+            new Notice(t('Nothing to undo'));
+          }
+        });
+      },
+    });
+
+    this.addCommand({
+      id: 'redo-board-change',
+      name: t('Redo board change'),
+      hotkeys: [{ modifiers: ['Mod', 'Shift'], key: 'Z' }],
+      checkCallback: (checking) => {
+        const view = app.workspace.getActiveViewOfType(KanbanView);
+
+        if (!view || view.activeEditor) return false;
+
+        const manager = this.stateManagers.get(view.file);
+
+        if (!manager?.canRedo()) return false;
+        if (checking) return true;
+
+        const label = manager.lastChangeLabel('redo');
+        manager.redoBoardChange().then((ok) => {
+          if (ok) {
+            new Notice(t('Redone: {{label}}').replace('{{label}}', label ?? ''));
+          } else {
+            new Notice(t('Nothing to redo'));
+          }
+        });
+      },
+    });
   }
 
   /**
@@ -823,7 +1043,8 @@ export default class KanbanPlugin extends Plugin {
       return {
         archive: (board.data.archive || []).map((item: any) => item.data.titleRaw),
         lanes: (board.children || []).map((lane: any) => ({
-          title: lane.data.titleRaw,
+          // У дорожки название лежит в `title`; `titleRaw` есть только у карточек.
+          title: lane.data.title ?? lane.data.titleRaw,
           items: (lane.children || []).map((item: any) => ({
             id: item.id,
             title: item.data.titleRaw,
@@ -880,6 +1101,130 @@ export default class KanbanPlugin extends Plugin {
         return false;
       },
       summary,
+      /** B6.3: состояние настроек структуры доски. */
+      boardStructureState() {
+        return {
+          presets: plugin.getBoardStructurePresets(),
+          folder: plugin.getBoardStructureFolder(),
+          template: plugin.getBoardStructureContextTemplate(),
+          defaultPreset: plugin.settings['board-structure-default-preset'] || '',
+        };
+      },
+      /** B6.3: записать настройки структуры и сохранить их как плагин. */
+      async setBoardStructureSettings(next: any) {
+        plugin.settings['board-structure-presets'] = normalizeBoardStructurePresets(next?.presets);
+        plugin.settings['board-structure-folder'] = next?.folder ?? '';
+        plugin.settings['board-structure-template'] = next?.template ?? '';
+        plugin.settings['board-structure-default-preset'] = next?.defaultPreset ?? '';
+        await plugin.saveSettings();
+
+        return {
+          presets: plugin.getBoardStructurePresets(),
+          folder: plugin.getBoardStructureFolder(),
+          template: plugin.getBoardStructureContextTemplate(),
+          defaultPreset: plugin.settings['board-structure-default-preset'] || '',
+        };
+      },
+      /** B6.3: сохранить пресет из набора дорожек. */
+      async saveBoardStructurePreset(name: string, lanes: string[]) {
+        const preset = plugin.upsertBoardStructurePreset(name, lanes);
+        await plugin.saveSettings();
+
+        return { preset, presets: plugin.getBoardStructurePresets() };
+      },
+      /** B6.3: создать доску по пресету (или по встроенной структуре). */
+      async createBoardFromStructure(boardPath: string, presetIdOrStructure: any) {
+        const preset =
+          typeof presetIdOrStructure === 'string'
+            ? findPresetById(plugin.getBoardStructurePresets(), presetIdOrStructure)
+            : presetIdOrStructure;
+
+        // `empty`/`standard` — это встроенные виды структуры, а не id пресета:
+        // их нельзя терять при фолбэке, иначе пустая доска получает дорожки.
+        const kind =
+          typeof presetIdOrStructure === 'string'
+            ? presetIdOrStructure === 'empty'
+              ? 'empty'
+              : 'standard'
+            : 'empty';
+
+        const result = await plugin.createBoardFromStructure(boardPath, preset || kind);
+
+        await wait(250);
+
+        return result;
+      },
+      /**
+       * B6.4: выставить пресет фильтра тем же путём, что и панель фильтров.
+       * Ничего не пишет в файл доски — только view-настройки и память сессии.
+       */
+      setCardFilter(boardPath: string, filter: any) {
+        const ctx = boardContext(boardPath);
+
+        if (!ctx || !ctx.view) return { ok: false, reason: 'board-not-open' };
+
+        ctx.view.setCardFilter(filter);
+
+        return { ok: true, filter: ctx.view.getCardFilter() };
+      },
+      cardFilterState(boardPath: string) {
+        const ctx = boardContext(boardPath);
+
+        if (!ctx || !ctx.view) return null;
+
+        return ctx.view.getCardFilter();
+      },
+      /** B6.4: что реально видно в DOM — карточки и списки колонок. */
+      visibleCards(boardPath: string) {
+        const ctx = boardContext(boardPath);
+
+        if (!ctx || !ctx.view) return { ok: false, reasons: 'board-not-open' };
+
+        const container = (ctx.view as any).containerEl as HTMLElement;
+        const cards = Array.from(container.querySelectorAll('[role="listitem"][data-item-id]')).map(
+          (el: any) => ({
+            id: el.dataset.itemId,
+            title: (el.querySelector('.kanban-plugin__item-title')?.textContent || '')
+              .trim()
+              .slice(0, 80),
+          })
+        );
+        const lanes = Array.from(container.querySelectorAll('[role="list"][aria-label]')).map(
+          (el: any) => el.getAttribute('aria-label')
+        );
+
+        return { ok: true, cards, lanes };
+      },
+      /** B6.4: исходные данные карточек — для независимого расчёта ожидания. */
+      cardFacts(boardPath: string) {
+        const ctx = boardContext(boardPath);
+
+        if (!ctx) return null;
+
+        const items: any[] = [];
+
+        (ctx.stateManager.state?.children || []).forEach((lane: any) => {
+          (lane.children || []).forEach((item: any) => {
+            items.push({
+              id: item.id,
+              title: item.data.titleRaw,
+              dateISO: item.data.metadata?.date
+                ? item.data.metadata.date.format('YYYY-MM-DD')
+                : null,
+              tags: item.data.metadata?.tags || [],
+              checkChar: item.data.checkChar,
+              checked: item.data.checked,
+            });
+          });
+        });
+
+        return {
+          items,
+          dateFormat: ctx.stateManager.getSetting('date-format'),
+          dateDisplayFormat: ctx.stateManager.getSetting('date-display-format'),
+          dateTrigger: ctx.stateManager.getSetting('date-trigger'),
+        };
+      },
       /** K02: число живых подписок на состояние — для проверки cleanup. */
       receivers(boardPath: string) {
         const ctx = boardContext(boardPath);
@@ -1075,10 +1420,10 @@ export default class KanbanPlugin extends Plugin {
               state.type === 'markdown' &&
               state.state?.file &&
               // And the current mode of the file is not set to markdown
-              self.kanbanFileModes[this.id || state.state.file] !== 'markdown'
+              self.kanbanFileModes[(this.id || state.state.file) as string] !== 'markdown'
             ) {
               // Then check for the kanban frontMatterKey
-              const cache = self.app.metadataCache.getCache(state.state.file);
+              const cache = self.app.metadataCache.getCache(state.state.file as string);
 
               if (cache?.frontmatter && cache.frontmatter[frontmatterKey]) {
                 // If we have it, force the view type to kanban
@@ -1087,7 +1432,7 @@ export default class KanbanPlugin extends Plugin {
                   type: kanbanViewType,
                 };
 
-                self.kanbanFileModes[state.state.file] = kanbanViewType;
+                self.kanbanFileModes[state.state.file as string] = kanbanViewType;
 
                 return next.apply(this, [newState, ...rest]);
               }

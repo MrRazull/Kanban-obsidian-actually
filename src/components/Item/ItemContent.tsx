@@ -275,7 +275,13 @@ export const ItemContent = memo(function ItemContent({
   }
 
   return (
-    <div onClick={onWrapperClick} className={c('item-title')}>
+    <div
+      // This wrapper only delegates clicks to the date/time controls below; it is
+      // not a control itself, so it must not claim an interactive role.
+      role="presentation"
+      onClick={onWrapperClick}
+      className={c('item-title')}
+    >
       {isStatic ? (
         <MarkdownClonedPreviewRenderer
           entityId={item.id}

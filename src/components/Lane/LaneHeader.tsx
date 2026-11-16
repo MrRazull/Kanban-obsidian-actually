@@ -44,6 +44,14 @@ function LaneButtons({
       {isEditing(editState) ? (
         <a
           onClick={() => setEditState(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setEditState(null);
+            }
+          }}
+          role="button"
+          tabIndex={0}
           aria-label={t('Close')}
           className={`${c('lane-settings-button')} is-enabled clickable-icon`}
         >
@@ -56,6 +64,14 @@ function LaneButtons({
               aria-label={t('Add a card')}
               className={`${c('lane-settings-button')} clickable-icon`}
               onClick={() => setIsItemInputVisible({ x: 0, y: 0 })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setIsItemInputVisible({ x: 0, y: 0 });
+                }
+              }}
+              role="button"
+              tabIndex={0}
               onDragOver={(e) => {
                 if (getDropAction(stateManager, e.dataTransfer)) {
                   setIsItemInputVisible({ x: 0, y: 0 });
@@ -68,8 +84,17 @@ function LaneButtons({
           <a
             aria-label={t('More options')}
             className={`${c('lane-settings-button')} clickable-icon`}
+            role="button"
+            tabIndex={0}
             onClick={(e) => {
               settingsMenu.showAtMouseEvent(e);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                settingsMenu.showAtPosition({ x: rect.left, y: rect.bottom });
+              }
             }}
           >
             <Icon name="lucide-more-vertical" />
@@ -138,7 +163,20 @@ export const LaneHeader = memo(function LaneHeader({
           <GripIcon />
         </div>
 
-        <div onClick={toggleIsCollapsed} className={c('lane-collapse')}>
+        <div
+          role="button"
+          aria-expanded={!isCollapsed}
+          aria-label={isCollapsed ? t('Expand list') : t('Collapse list')}
+          tabIndex={0}
+          onClick={toggleIsCollapsed}
+          onKeyDown={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              e.preventDefault();
+              toggleIsCollapsed();
+            }
+          }}
+          className={c('lane-collapse')}
+        >
           <Icon name="chevron-down" />
         </div>
 

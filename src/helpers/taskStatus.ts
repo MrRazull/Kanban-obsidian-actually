@@ -42,6 +42,20 @@ export const collectDoneSymbols = (settings?: TaskStatusSettingsLike | null): st
 
 export type CheckCharKind = 'done' | 'cancelled' | 'open';
 
+/** B6.4: символы «отменено» из настроек Tasks (по умолчанию `-`). */
+export const collectCancelledSymbols = (
+  settings?: TaskStatusSettingsLike | null,
+  fallback: string[] = ['-']
+): string[] => {
+  const statuses = [...(settings?.coreStatuses || []), ...(settings?.customStatuses || [])];
+
+  const cancelled = statuses
+    .filter((status) => status?.type === 'CANCELLED' && typeof status.symbol === 'string')
+    .map((status) => status.symbol as string);
+
+  return [...new Set([...cancelled, ...fallback])];
+};
+
 /** Статус карточки по её чек-символу. Неизвестный символ — не «done». */
 export const getCheckCharKind = (
   checkChar: string | undefined | null,

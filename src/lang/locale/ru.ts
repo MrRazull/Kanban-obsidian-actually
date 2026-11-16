@@ -36,6 +36,14 @@ const lang: Partial<Lang> = {
   'Open as markdown': 'Открыть как markdown',
   'Open board settings': 'Открыть настройки доски',
   'Archive completed cards': 'Архивировать завершённые карточки',
+  // B6.6: undo/redo изменений доски
+  'Undo board change': 'Отменить изменение доски',
+  'Redo board change': 'Повторить изменение доски',
+  'Nothing to undo': 'Нечего отменять',
+  'Nothing to redo': 'Нечего повторять',
+  'Undone: {{label}}': 'Отменено: {{label}}',
+  'Redone: {{label}}': 'Повторено: {{label}}',
+  'History was reset after an external change': 'История отмены сброшена после внешнего изменения доски',
   'Something went wrong': 'Что-то пошло не так',
   'You may wish to open as markdown and inspect or edit the file.':
     'Вы можете открыть файл как markdown и проверить или отредактировать его.',
@@ -316,6 +324,37 @@ const lang: Partial<Lang> = {
 
   // components/Editor/MarkdownEditor.tsx
   Submit: 'Сохранить',
+
+  // B6.3: board structure presets
+  'Board structure presets': 'Board structure presets',
+  'One preset per line: Name = Lane 1 | Lane 2. Presets are used only for new boards and never change cards of existing boards.': 'One preset per line: Name = Lane 1 | Lane 2. Presets are used only for new boards and never change cards of existing boards.',
+  'Presets': 'Presets',
+  'Example: Work = Backlog | In progress | Done': 'Example: Work = Backlog | In progress | Done',
+  'Folder for new boards': 'Folder for new boards',
+  'New boards created from a preset are placed here. Empty means the default location.': 'New boards created from a preset are placed here. Empty means the default location.',
+  'Context template': 'Context template',
+  'Short text inserted at the top of new boards created from a preset.': 'Short text inserted at the top of new boards created from a preset.',
+  'Preset for new boards': 'Preset for new boards',
+  'Preset applied by the new board command. Ask means always show the picker.': 'Preset applied by the new board command. Ask means always show the picker.',
+  'Ask': 'Ask',
+  'Lanes': 'Lanes',
+  'Save board structure as preset': 'Save board structure as preset',
+  'Preset name': 'Preset name',
+  'This board has no lanes to save': 'This board has no lanes to save',
+  'Please enter a preset name': 'Please enter a preset name',
+  'Board structure preset saved': 'Board structure preset saved',
+
+  // B6.7: settings search
+  'Search settings': 'Search settings',
+  'Filter settings by name. Hidden settings are not reset.': 'Filter settings by name. Hidden settings are not reset.',
+  'Scope': 'Scope',
+  'All': 'All',
+  'Local': 'Local',
+  'Global': 'Global',
+  'Only WIP settings': 'Only WIP settings',
+  'Only completed settings': 'Only completed settings',
+  'Shown matches': 'Shown matches',
+  'Shown all settings': 'Shown all settings',
 };
 
 export default lang;

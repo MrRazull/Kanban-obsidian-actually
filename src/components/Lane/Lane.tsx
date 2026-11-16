@@ -150,6 +150,8 @@ function DraggableLaneRaw({
           },
         ])}
         style={laneStyles}
+        role="group"
+        aria-label={lane.data.title}
       >
         <div
           data-count={lane.children.length}
@@ -189,6 +191,8 @@ function DraggableLaneRaw({
                   index={laneIndex}
                   isStatic={isStatic}
                   triggerTypes={laneAccepts}
+                  role="list"
+                  ariaLabel={lane.data.title}
                 >
                   <SortableComponent onSortChange={setIsSorting} axis="vertical">
                     <Items

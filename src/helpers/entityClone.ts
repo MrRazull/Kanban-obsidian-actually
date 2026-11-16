@@ -44,7 +44,10 @@ export const cloneEntityTree = <T extends CloneableEntity>(
   options: CloneEntityOptions
 ): T => {
   const { makeId, makeBlockId } = options;
-  const clone: Record<string, unknown> = { ...entity, id: makeId() };
+  const clone: Record<string, unknown> = {
+    ...(entity as Record<string, unknown>),
+    id: makeId(),
+  };
 
   if (Array.isArray(entity.children)) {
     clone.children = entity.children.map((child) => cloneEntityTree(child, options));

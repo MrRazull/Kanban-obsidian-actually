@@ -681,6 +681,18 @@ button.kanban-plugin__new-item-button {
   background-color: var(--interactive-accent-hover);
 }
 
+// B6.5 шаг 4b: карточка стала фокусируемой (Tab и ↑/↓ внутри колонки), поэтому
+// фокус должен быть видимым. Мышь фокус не подсвечивает — только клавиатура.
+.kanban-plugin__item-wrapper[role='listitem']:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+  border-radius: var(--input-radius);
+}
+
+.kanban-plugin__item-wrapper[role='listitem']:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .kanban-plugin__drag-container > .kanban-plugin__item-wrapper .kanban-plugin__item {
   border-color: var(--interactive-accent);
   box-shadow:
@@ -1785,4 +1797,36 @@ body:not(.native-scrollbars) .kanban-plugin__scroll-container::-webkit-scrollbar
   .kanban-plugin__date:hover {
     background-color: var(--date-background-color, rgba(var(--mono-rgb-100), 0.05));
   }
+}
+
+// B6.4: панель сохранённых фильтров над доской. Компактная, на стандартных
+// контролах — чтобы её можно было пройти клавиатурой и прочитать скринридером.
+.kanban-plugin__card-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  flex-wrap: wrap;
+}
+
+.kanban-plugin__card-filter-preset,
+.kanban-plugin__card-filter-value {
+  font-size: 0.75rem;
+  padding: 2px 4px;
+  height: auto;
+  min-height: 22px;
+}
+
+.kanban-plugin__card-filter-count {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.kanban-plugin__card-filter-reset {
+  display: flex;
+  align-items: center;
+  padding: 2px;
 }

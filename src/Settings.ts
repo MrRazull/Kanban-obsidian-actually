@@ -17,6 +17,18 @@ import {
 } from './components/helpers';
 import { parseArchiveLimit } from './helpers/archiveLimit';
 import {
+  BoardStructurePreset,
+  formatPresetsText,
+  normalizeBoardStructurePresets,
+  parsePresetsText,
+} from './helpers/boardStructurePresets';
+import { CardFilterState } from './helpers/cardFilters';
+import {
+  SettingsScope,
+  filterSettingsEntries,
+  type SettingsSearchEntry,
+} from './helpers/settingsSearch';
+import {
   DataKey,
   DateColor,
   DateColorSetting,
@@ -56,6 +68,10 @@ export interface KanbanSettings {
   'archive-date-format'?: string;
   'archive-date-separator'?: string;
   'archive-with-date'?: boolean;
+  'board-structure-default-preset'?: string;
+  'board-structure-folder'?: string;
+  'board-structure-presets'?: BoardStructurePreset[];
+  'board-structure-template'?: string;
   'date-colors'?: DateColor[];
   'date-display-format'?: string;
   'date-format'?: string;
@@ -97,6 +113,8 @@ export interface KanbanSettings {
 export interface KanbanViewSettings {
   [frontmatterKey]?: KanbanFormat;
   'list-collapse'?: boolean[];
+  /** B6.4: сохранённый пресет фильтра карточек (влияет только на отображение). */
+  'card-filter'?: CardFilterState;
 }
 
 export const settingKeyLookup: Set<keyof KanbanSettings> = new Set([
@@ -105,6 +123,10 @@ export const settingKeyLookup: Set<keyof KanbanSettings> = new Set([
   'archive-date-format',
   'archive-date-separator',
   'archive-with-date',
+  'board-structure-default-preset',
+  'board-structure-folder',
+  'board-structure-presets',
+  'board-structure-template',
   'date-colors',
   'date-display-format',
   'date-format',
@@ -1590,6 +1612,164 @@ export class SettingsManager {
               });
           });
       });
+    this.attachSettingsSearch(contentEl, local);
+  }
+
+  /** B6.7: поиск по настройкам. Только скрывает строки, значения не меняет. */
+  attachSettingsSearch(contentEl: HTMLElement, local: boolean) {
+    const rows = Array.from(contentEl.querySelectorAll('.setting-item')) as HTMLElement[];
+    const entries: SettingsSearchEntry[] = rows.map((row, index) => ({
+      key: `row-${index}`,
+      label: (row.querySelector('.setting-item-name')?.textContent || '').trim(),
+      description: (row.querySelector('.setting-item-description')?.textContent || '').trim(),
+      scope: (local ? 'local' : 'global') as SettingsScope,
+    }));
+
+    const wrapper = contentEl.createDiv({ cls: 'kanban-plugin__settings-search' });
+    contentEl.prepend(wrapper);
+
+    const notice = wrapper.createEl('p', {
+      cls: 'setting-item-description kanban-plugin__settings-search-notice',
+      text: '',
+    });
+
+    let query = '';
+    const options = {
+      onlyLocal: false,
+      onlyChanged: false,
+      wipOnly: false,
+      completedOnly: false,
+    };
+
+    const apply = () => {
+      const result = filterSettingsEntries(entries, query, options);
+
+      rows.forEach((row, index) => {
+        const visible = result.matched.some((entry) => entry.key === `row-${index}`);
+        row.toggleClass('kanban-plugin__setting-hidden', !visible);
+        row.style.display = visible ? '' : 'none';
+      });
+
+      notice.setText(
+        result.filtered
+          ? `${t('Shown matches')}: ${result.matched.length} / ${result.total}`
+          : `${t('Shown all settings')}: ${result.total}`
+      );
+    };
+
+    new Setting(wrapper)
+      .setName(t('Search settings'))
+      .setDesc(t('Filter settings by name. Hidden settings are not reset.'))
+      .addText((text) => {
+        text.inputEl.addClass('kanban-plugin__settings-search-input');
+        text.onChange((value) => {
+          query = value;
+          apply();
+        });
+      });
+
+    new Setting(wrapper)
+      .setName(t('Scope'))
+      .addDropdown((dropdown) => {
+        dropdown.addOption('all', t('All'));
+        dropdown.addOption('local', t('Local'));
+        dropdown.addOption('global', t('Global'));
+        dropdown.setValue('all');
+        dropdown.onChange((value) => {
+          options.onlyLocal = value === 'local';
+          apply();
+        });
+      });
+
+    new Setting(wrapper).setName(t('Only WIP settings')).addToggle((toggle) => {
+      toggle.setValue(false);
+      toggle.onChange((value) => {
+        options.wipOnly = value;
+        apply();
+      });
+    });
+
+    new Setting(wrapper).setName(t('Only completed settings')).addToggle((toggle) => {
+      toggle.setValue(false);
+      toggle.onChange((value) => {
+        options.completedOnly = value;
+        apply();
+      });
+    });
+
+    apply();
+  }
+
+  constructBoardStructurePresetSettings(contentEl: HTMLElement) {
+    const presets = normalizeBoardStructurePresets(
+      this.plugin.settings['board-structure-presets']
+    );
+
+    contentEl.createEl('h3', { text: t('Board structure presets') });
+    contentEl.createEl('p', {
+      cls: 'setting-item-description',
+      text: t(
+        'One preset per line: Name = Lane 1 | Lane 2. Presets are used only for new boards and never change cards of existing boards.'
+      ),
+    });
+
+    new Setting(contentEl)
+      .setName(t('Presets'))
+      .setDesc(t('Example: Work = Backlog | In progress | Done'))
+      .addTextArea((text) => {
+        text.setValue(formatPresetsText(presets));
+        text.inputEl.rows = 4;
+        text.onChange((value) => {
+          this.applySettingsUpdate({
+            'board-structure-presets': { $set: parsePresetsText(value) },
+          });
+        });
+      });
+
+    new Setting(contentEl)
+      .setName(t('Folder for new boards'))
+      .setDesc(
+        t('New boards created from a preset are placed here. Empty means the default location.')
+      )
+      .addText((text) => {
+        text
+          .setPlaceholder(t('Default folder'))
+          .setValue(this.plugin.settings['board-structure-folder'] || '')
+          .onChange((value) => {
+            this.applySettingsUpdate({
+            'board-structure-folder': { $set: value },
+            });
+          });
+      });
+
+    new Setting(contentEl)
+      .setName(t('Context template'))
+      .setDesc(t('Short text inserted at the top of new boards created from a preset.'))
+      .addTextArea((text) => {
+        text.setValue(this.plugin.settings['board-structure-template'] || '');
+        text.inputEl.rows = 3;
+        text.onChange((value) => {
+          this.applySettingsUpdate({
+          'board-structure-template': { $set: value },
+          });
+        });
+      });
+
+    new Setting(contentEl)
+      .setName(t('Preset for new boards'))
+      .setDesc(t('Preset applied by the new board command. Ask means always show the picker.'))
+      .addDropdown((dropdown) => {
+        dropdown.addOption('', t('Ask'));
+        for (const preset of presets) {
+          dropdown.addOption(preset.id, preset.name);
+        }
+        dropdown.setValue(this.plugin.settings['board-structure-default-preset'] || '');
+        dropdown.onChange((value) => {
+          this.applySettingsUpdate({
+          'board-structure-default-preset': { $set: value },
+          });
+        });
+      });
   }
 
   cleanUp() {
@@ -1643,5 +1823,6 @@ export class KanbanSettingsTab extends PluginSettingTab {
     containerEl.addClass(c('board-settings-modal'));
 
     this.settingsManager.constructUI(containerEl, t('Kanban Plugin'), false);
+    this.settingsManager.constructBoardStructurePresetSettings(containerEl);
   }
 }

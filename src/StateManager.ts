@@ -10,6 +10,21 @@ import { ListFormat } from './parsers/List';
 import { BaseFormat, frontmatterKey, shouldRefreshBoard } from './parsers/common';
 import { isTaskCheckCharDone } from './parsers/helpers/inlineMetadata';
 import { defaultDateTrigger, defaultMetadataPosition, defaultTimeTrigger } from './settingHelpers';
+import {
+  BoardHistoryState,
+  boardHistorySize,
+  canRedoBoardHistory,
+  canUndoBoardHistory,
+  createBoardHistory,
+  describeLastBoardChange,
+  detectExternalBoardChange,
+  invalidateBoardHistory,
+  noteBoardHistoryContent,
+  pushBoardHistoryEntry,
+  redoBoardHistory,
+  undoBoardHistory,
+} from './helpers/boardHistory';
+import { t } from './lang/helpers';
 
 export class StateManager {
   onEmpty: () => void;
@@ -27,6 +42,13 @@ export class StateManager {
 
   parser: BaseFormat;
 
+  /** B6.6: снимки markdown для undo/redo. */
+  history: BoardHistoryState;
+  /** B6.6: метка следующей записи истории (ставится вызывающим кодом). */
+  private pendingHistoryLabel: string | null = null;
+  /** B6.6: уведомление о сбросе истории из-за внешнего изменения. */
+  onHistoryInvalidated: ((message: string) => void) | null = null;
+
   constructor(
     app: App,
     initialView: KanbanView,
@@ -39,6 +61,7 @@ export class StateManager {
     this.onEmpty = onEmpty;
     this.getGlobalSettings = getGlobalSettings;
     this.parser = new ListFormat(this);
+    this.history = createBoardHistory(50, initialData);
 
     this.registerView(initialView, initialData, true);
   }
@@ -105,12 +128,111 @@ export class StateManager {
 
     if (view) {
       const fileStr = this.parser.boardToMd(this.state);
+
+      // B6.6: каждая запись, инициированная плагином, попадает в историю.
+      // Пакетные операции с одинаковой меткой склеиваются в одну транзакцию
+      // (см. mergeWindowMs в helpers/boardHistory).
+      const before = this.history.knownContent ?? view.data ?? '';
+      this.history = pushBoardHistoryEntry(this.history, {
+        before,
+        after: fileStr,
+        label: this.pendingHistoryLabel || 'Изменение доски',
+        at: Date.now(),
+      });
+      this.pendingHistoryLabel = null;
+
       view.requestSaveToDisk(fileStr);
 
       this.viewSet.forEach((view) => {
         view.data = fileStr;
       });
     }
+  }
+
+  /** B6.6: есть ли что отменять. */
+  canUndo(): boolean {
+    return canUndoBoardHistory(this.history);
+  }
+
+  /** B6.6: есть ли что повторять. */
+  canRedo(): boolean {
+    return canRedoBoardHistory(this.history);
+  }
+
+  /** B6.6: размер истории — для отладки и приёмочных хуков. */
+  historySize(): number {
+    return boardHistorySize(this.history);
+  }
+
+  /** B6.6: метка последнего действия в стеке — для уведомлений. */
+  lastChangeLabel(direction: 'undo' | 'redo'): string | null {
+    return describeLastBoardChange(this.history, direction);
+  }
+
+  /** B6.6: откат последнего изменения доски. */
+  async undoBoardChange(): Promise<boolean> {
+    const step = undoBoardHistory(this.history);
+
+    if (!step.entry) return false;
+
+    this.history = step.state;
+    await this.applyHistoryContent(step.entry.before);
+
+    return true;
+  }
+
+  /** B6.6: повтор отменённого изменения доски. */
+  async redoBoardChange(): Promise<boolean> {
+    const step = redoBoardHistory(this.history);
+
+    if (!step.entry) return false;
+
+    this.history = step.state;
+    await this.applyHistoryContent(step.entry.after);
+
+    return true;
+  }
+
+  /**
+   * B6.6: пишет содержимое снимка обратно тем же путём, что и обычное
+   * сохранение (requestSaveToDisk), и пересобирает состояние доски.
+   */
+  private async applyHistoryContent(content: string) {
+    const view = this.getAView();
+
+    if (!view) return;
+
+    this.history = noteBoardHistoryContent(this.history, content);
+
+    try {
+      this.state = this.getParsedBoard(content);
+      this.compileSettings();
+
+      this.viewSet.forEach((v) => {
+        v.data = content;
+      });
+
+      view.requestSaveToDisk(content);
+
+      this.viewSet.forEach((v) => v.initHeaderButtons());
+      this.stateReceivers.forEach((receiver) => receiver(this.state));
+    } catch (e) {
+      console.error(e);
+      this.setError(e);
+    }
+  }
+
+  /**
+   * B6.6: файл доски изменился не нами. Внешние правки нельзя затирать
+   * откатом, поэтому история сбрасывается и вызывается уведомление.
+   */
+  handleExternalContent(content: string) {
+    if (!detectExternalBoardChange(this.history, content)) return false;
+
+    this.history = invalidateBoardHistory(this.history, content);
+    this.onHistoryInvalidated?.(t('History was reset after an external change'));
+
+    return true;
   }
 
   softRefresh() {
@@ -135,7 +257,11 @@ export class StateManager {
     }
   }
 
-  setState(state: Board | ((board: Board) => Board), shouldSave: boolean = true) {
+  setState(
+    state: Board | ((board: Board) => Board),
+    shouldSave: boolean = true,
+    historyLabel?: string
+  ) {
     try {
       const oldSettings = this.state?.data.settings;
       const newState = typeof state === 'function' ? state(this.state) : state;
@@ -162,6 +288,9 @@ export class StateManager {
       });
 
       if (shouldSave) {
+        if (historyLabel) {
+          this.pendingHistoryLabel = historyLabel;
+        }
         this.saveToDisk();
       }
 
@@ -433,7 +562,9 @@ export class StateManager {
                 : archived,
             },
           },
-        })
+        }),
+        true,
+        'Архив завершённых карточек'
       );
     } catch (e) {
       this.setError(e);

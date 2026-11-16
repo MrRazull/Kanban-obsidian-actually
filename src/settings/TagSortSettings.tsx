@@ -287,6 +287,7 @@ function TagSettings(props: TagSortSettingsProps) {
           {...inputProps}
         />
         <button
+          aria-label={t('Add tag')}
           onClick={() => {
             newTag();
             setInputValue('');

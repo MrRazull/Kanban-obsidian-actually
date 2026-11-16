@@ -372,6 +372,7 @@ function MetadataSettings(props: MetadataSettingsProps) {
           {...inputProps}
         />
         <button
+          aria-label={t('Add key')}
           onClick={() => {
             newKey();
             setInputValue('');

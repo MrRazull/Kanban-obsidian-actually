@@ -37,8 +37,16 @@ export function useItemMenu({
   stateManager,
 }: UseItemMenuParams) {
   return useCallback(
-    (e: MouseEvent) => {
-      const coordinates = { x: e.clientX, y: e.clientY };
+    (e: MouseEvent | KeyboardEvent) => {
+      // Keyboard activation carries no pointer coordinates, so the menu is
+      // anchored to the focused control instead of opening at (0, 0).
+      const coordinates =
+        'key' in e
+          ? (() => {
+              const rect = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+              return { x: rect ? rect.left : 0, y: rect ? rect.bottom : 0 };
+            })()
+          : { x: e.clientX, y: e.clientY };
       const hasDate = !!item.data.metadata.date;
       const hasTime = !!item.data.metadata.time;
 

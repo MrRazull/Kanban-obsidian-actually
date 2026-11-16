@@ -70,6 +70,7 @@ export function ItemForm({ addItems, editState, setEditState, hideButton }: Item
     <div className={c('item-button-wrapper')}>
       <button
         className={c('new-item-button')}
+        aria-label={t('Add a card')}
         onClick={() => setEditState({ x: 0, y: 0 })}
         onDragOver={(e) => {
           if (getDropAction(stateManager, e.dataTransfer)) {

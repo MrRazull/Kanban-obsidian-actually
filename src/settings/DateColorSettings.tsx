@@ -277,7 +277,7 @@ function DateSettings({ dataKeys, onChange, getTimeFormat, getDateFormat }: Date
           />
         ))}
       </div>
-      <button className={c('add-tag-color-button')} onClick={newKey}>
+      <button className={c('add-tag-color-button')} aria-label={t('Add date color')} onClick={newKey}>
         {t('Add date color')}
       </button>
     </div>

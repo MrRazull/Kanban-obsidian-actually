@@ -35,6 +35,14 @@ const en = {
   'Open as markdown': 'Open as markdown',
   'Open board settings': 'Open board settings',
   'Archive completed cards': 'Archive completed cards',
+  // B6.6: undo/redo изменений доски
+  'Undo board change': 'Undo board change',
+  'Redo board change': 'Redo board change',
+  'Nothing to undo': 'Nothing to undo',
+  'Nothing to redo': 'Nothing to redo',
+  'Undone: {{label}}': 'Undone: {{label}}',
+  'Redone: {{label}}': 'Redone: {{label}}',
+  'History was reset after an external change': 'Undo history was reset after an external change to the board',
   'Something went wrong': 'Something went wrong',
   'You may wish to open as markdown and inspect or edit the file.':
     'You may wish to open as markdown and inspect or edit the file.',
@@ -259,6 +267,8 @@ const en = {
   // components/Lane/LaneHeader.tsx
   'Move list': 'Move list',
   Close: 'Close',
+  'Collapse list': 'Collapse list',
+  'Expand list': 'Expand list',
 
   // components/Lane/LaneMenu.tsx
   'Are you sure you want to delete this list and all its cards?':
@@ -315,8 +325,52 @@ const en = {
   'The card could not be linked automatically. The note was created: ':
     'The card could not be linked automatically. The note was created: ',
 
+  // components/Kanban.tsx (B6.4: сохранённые фильтры)
+  'Card filters': 'Card filters',
+  'Card filter': 'Card filter',
+  'All cards': 'All cards',
+  Overdue: 'Overdue',
+  Status: 'Status',
+  'Filter by tag': 'Filter by tag',
+  'Choose tag': 'Choose tag',
+  'Filter by status': 'Filter by status',
+  Open: 'Open',
+  'Clear filter': 'Clear filter',
+
   // components/Editor/MarkdownEditor.tsx
   Submit: 'Submit',
+
+  // B6.3: board structure presets
+  'Board structure presets': 'Board structure presets',
+  'One preset per line: Name = Lane 1 | Lane 2. Presets are used only for new boards and never change cards of existing boards.': 'One preset per line: Name = Lane 1 | Lane 2. Presets are used only for new boards and never change cards of existing boards.',
+  'Presets': 'Presets',
+  'Example: Work = Backlog | In progress | Done': 'Example: Work = Backlog | In progress | Done',
+  'Folder for new boards': 'Folder for new boards',
+  'New boards created from a preset are placed here. Empty means the default location.': 'New boards created from a preset are placed here. Empty means the default location.',
+  'Context template': 'Context template',
+  'Short text inserted at the top of new boards created from a preset.': 'Short text inserted at the top of new boards created from a preset.',
+  'Preset for new boards': 'Preset for new boards',
+  'Preset applied by the new board command. Ask means always show the picker.': 'Preset applied by the new board command. Ask means always show the picker.',
+  'Ask': 'Ask',
+  'Lanes': 'Lanes',
+  'Save board structure as preset': 'Save board structure as preset',
+  'Preset name': 'Preset name',
+  'This board has no lanes to save': 'This board has no lanes to save',
+  'Please enter a preset name': 'Please enter a preset name',
+  'Board structure preset saved': 'Board structure preset saved',
+
+
+  // B6.7: settings search
+  'Search settings': 'Search settings',
+  'Filter settings by name. Hidden settings are not reset.': 'Filter settings by name. Hidden settings are not reset.',
+  'Scope': 'Scope',
+  'All': 'All',
+  'Local': 'Local',
+  'Global': 'Global',
+  'Only WIP settings': 'Only WIP settings',
+  'Only completed settings': 'Only completed settings',
+  'Shown matches': 'Shown matches',
+  'Shown all settings': 'Shown all settings',
 };
 
 export type Lang = typeof en;

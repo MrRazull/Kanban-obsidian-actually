@@ -275,6 +275,7 @@ export function MarkdownEditor({
       {Platform.isMobile && (
         <button
           onClick={() => onSubmit(internalRef.current)}
+          aria-label={t('Submit')}
           className={classcat([c('item-submit-button'), 'mod-cta'])}
         >
           {t('Submit')}

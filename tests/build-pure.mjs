@@ -29,6 +29,11 @@ const entries = {
   promiseQueue: 'src/helpers/promiseQueue.ts',
   util: 'src/helpers/util.ts',
   taskStatus: 'src/helpers/taskStatus.ts',
+  cardNavigation: 'src/helpers/cardNavigation.ts',
+  cardFilters: 'src/helpers/cardFilters.ts',
+  boardStructurePresets: 'src/helpers/boardStructurePresets.ts',
+  settingsSearch: 'src/helpers/settingsSearch.ts',
+  boardHistory: 'src/helpers/boardHistory.ts',
   ScrollStateManager: 'src/dnd/managers/ScrollStateManager.ts',
 };
 

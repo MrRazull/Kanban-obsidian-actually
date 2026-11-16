@@ -2,6 +2,7 @@ import { createContext } from 'preact/compat';
 import { KanbanView } from 'src/KanbanView';
 import { StateManager } from 'src/StateManager';
 import { IntersectionObserverHandler } from 'src/dnd/managers/ScrollManager';
+import { CardFilterState } from 'src/helpers/cardFilters';
 
 import { BoardModifiers } from '../helpers/boardModifiers';
 import { Item, Lane, LaneSort } from './types';
@@ -23,6 +24,24 @@ export interface SearchContextProps {
 }
 
 export const SearchContext = createContext<SearchContextProps | null>(null);
+
+/**
+ * B6.4: сохранённые фильтры-пресеты. Влияют только на отображение: файл доски
+ * и текст карточек не меняются.
+ */
+export interface CardFilterContextProps {
+  filter: CardFilterState;
+  isActive: boolean;
+  /** Теги, которые реально есть на доске — для выпадающего списка. */
+  tags: string[];
+  totalCards: number;
+  visibleCards: number;
+  matches: (item: Item) => boolean;
+  setFilter: (filter: CardFilterState) => void;
+}
+
+export const CardFilterContext = createContext<CardFilterContextProps | null>(null);
+
 export const SortContext = createContext<LaneSort | string | null>(null);
 export const IntersectionObserverContext = createContext<{
   registerHandler: (el: HTMLElement, handler: IntersectionObserverHandler) => void;

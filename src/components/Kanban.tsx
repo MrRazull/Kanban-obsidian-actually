@@ -1,6 +1,7 @@
 import animateScrollTo from 'animated-scroll-to';
 import classcat from 'classcat';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/compat';
+import { moment } from 'obsidian';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'preact/compat';
 import { KanbanView } from 'src/KanbanView';
 import { StateManager } from 'src/StateManager';
 import { useIsAnythingDragging } from 'src/dnd/components/DragOverlay';
@@ -8,6 +9,14 @@ import { ScrollContainer } from 'src/dnd/components/ScrollContainer';
 import { SortPlaceholder } from 'src/dnd/components/SortPlaceholder';
 import { Sortable } from 'src/dnd/components/Sortable';
 import { createHTMLDndHandlers } from 'src/dnd/managers/DragManager';
+import {
+  CardFilterState,
+  CardFilterStatus,
+  collectFilterTags,
+  isCardFilterActive,
+  matchesCardFilter,
+} from 'src/helpers/cardFilters';
+import { collectCancelledSymbols, collectDoneSymbols, getCheckCharKind } from 'src/helpers/taskStatus';
 import { t } from 'src/lang/helpers';
 
 import { DndScope } from '../dnd/components/Scope';
@@ -17,9 +26,9 @@ import { Icon } from './Icon/Icon';
 import { Lanes } from './Lane/Lane';
 import { LaneForm } from './Lane/LaneForm';
 import { TableView } from './Table/Table';
-import { KanbanContext, SearchContext } from './context';
+import { CardFilterContext, CardFilterContextProps, KanbanContext, SearchContext } from './context';
 import { baseClassName, c, useSearchValue } from './helpers';
-import { DataTypes } from './types';
+import { DataTypes, Item } from './types';
 
 const boardScrollTiggers = [DataTypes.Item, DataTypes.Lane];
 const boardAccepts = [DataTypes.Lane];
@@ -187,6 +196,53 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   }
 
   const axis = boardView === 'list' ? 'vertical' : 'horizontal';
+
+  // ---------- B6.4: сохранённые фильтры-пресеты ----------
+  const [cardFilter, setCardFilter] = useState<CardFilterState>(() => view.getCardFilter());
+
+  useEffect(() => {
+    const handler = (next: CardFilterState) => setCardFilter(next);
+
+    view.emitter.on('card-filter', handler);
+
+    return () => {
+      view.emitter.off('card-filter', handler);
+    };
+  }, [view]);
+
+  const cardFilterValue = useMemo<CardFilterContextProps>(() => {
+    const tasksSettings =
+      (stateManager.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings
+        ?.statusSettings ?? null;
+    const doneSymbols = collectDoneSymbols(tasksSettings);
+    const cancelledSymbols = collectCancelledSymbols(tasksSettings);
+    const todayISO = moment().format('YYYY-MM-DD');
+
+    const cards: Item[] = boardData
+      ? boardData.children.reduce<Item[]>((all, lane) => all.concat(lane.children), [])
+      : [];
+
+    const toCard = (item: Item) => ({
+      dateISO: item.data.metadata.date ? item.data.metadata.date.format('YYYY-MM-DD') : null,
+      tags: item.data.metadata.tags,
+      status: getCheckCharKind(item.data.checkChar, doneSymbols, cancelledSymbols),
+    });
+
+    const isActive = isCardFilterActive(cardFilter);
+    const matches = (item: Item) => !isActive || matchesCardFilter(cardFilter, toCard(item), todayISO);
+    const visibleCards = isActive ? cards.filter(matches).length : cards.length;
+
+    return {
+      filter: cardFilter,
+      isActive,
+      tags: collectFilterTags(cards.map(toCard)),
+      totalCards: cards.length,
+      visibleCards,
+      matches,
+      setFilter: (next: CardFilterState) => view.setCardFilter(next),
+    };
+  }, [boardData, cardFilter, stateManager, view]);
+
   const searchValue = useSearchValue(
     boardData,
     debouncedSearchQuery,
@@ -198,7 +254,8 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   return (
     <DndScope id={view.id}>
       <KanbanContext.Provider value={kanbanContext}>
-        <SearchContext.Provider value={searchValue}>
+        <CardFilterContext.Provider value={cardFilterValue}>
+          <SearchContext.Provider value={searchValue}>
           <div
             ref={rootRef}
             className={classcat([
@@ -246,6 +303,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
                 </a>
               </div>
             )}
+            {boardView !== 'table' && <CardFilterBar />}
             {boardView === 'table' ? (
               <TableView boardData={boardData} stateManager={stateManager} />
             ) : (
@@ -274,8 +332,106 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
               </ScrollContainer>
             )}
           </div>
-        </SearchContext.Provider>
+          </SearchContext.Provider>
+        </CardFilterContext.Provider>
       </KanbanContext.Provider>
     </DndScope>
+  );
+};
+
+/**
+ * B6.4: панель сохранённых фильтров. Обычные `<select>` — их можно пройти
+ * клавиатурой и прочитать скринридером, и они не создают скрытых действий.
+ */
+const CardFilterBar = () => {
+  const cardFilter = useContext(CardFilterContext);
+
+  if (!cardFilter) return null;
+
+  const { filter, tags, isActive, totalCards, visibleCards, setFilter } = cardFilter;
+
+  const onPresetChange = (preset: string) => {
+    switch (preset) {
+      case 'today':
+      case 'overdue':
+        setFilter({ preset });
+        return;
+      case 'tag':
+        setFilter({ preset: 'tag', tag: filter.tag || tags[0] });
+        return;
+      case 'status':
+        setFilter({ preset: 'status', status: filter.status || 'open' });
+        return;
+      default:
+        setFilter({ preset: 'none' });
+    }
+  };
+
+  return (
+    <div className={c('card-filters')} role="toolbar" aria-label={t('Card filters')}>
+      <select
+        className={c('card-filter-preset')}
+        aria-label={t('Card filter')}
+        value={filter.preset}
+        onChange={(e) => onPresetChange((e.target as HTMLSelectElement).value)}
+      >
+        <option value="none">{t('All cards')}</option>
+        <option value="today">{t('Today')}</option>
+        <option value="overdue">{t('Overdue')}</option>
+        <option value="tag">{t('Tag')}</option>
+        <option value="status">{t('Status')}</option>
+      </select>
+
+      {filter.preset === 'tag' && (
+        <select
+          className={c('card-filter-value')}
+          aria-label={t('Filter by tag')}
+          value={filter.tag || ''}
+          onChange={(e) =>
+            setFilter({ preset: 'tag', tag: (e.target as HTMLSelectElement).value || undefined })
+          }
+        >
+          <option value="">{t('Choose tag')}</option>
+          {tags.map((tag) => (
+            <option key={tag} value={tag}>
+              {'#' + tag}
+            </option>
+          ))}
+        </select>
+      )}
+
+      {filter.preset === 'status' && (
+        <select
+          className={c('card-filter-value')}
+          aria-label={t('Filter by status')}
+          value={filter.status || 'open'}
+          onChange={(e) =>
+            setFilter({
+              preset: 'status',
+              status: (e.target as HTMLSelectElement).value as CardFilterStatus,
+            })
+          }
+        >
+          <option value="open">{t('Open')}</option>
+          <option value="done">{t('Done')}</option>
+          <option value="cancelled">{t('Cancelled')}</option>
+        </select>
+      )}
+
+      {isActive && (
+        <>
+          <span className={c('card-filter-count')} aria-live="polite">
+            {`${visibleCards}/${totalCards}`}
+          </span>
+          <button
+            className={`${c('card-filter-reset')} clickable-icon`}
+            aria-label={t('Clear filter')}
+            onClick={() => setFilter({ preset: 'none' })}
+          >
+            <Icon name="lucide-x" />
+          </button>
+        </>
+      )}
+    </div>
   );
 };

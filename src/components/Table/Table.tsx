@@ -151,7 +151,13 @@ export function TableView({
                 {headerGroup.headers.map((header) => {
                   const sort = header.column.getIsSorted();
                   return (
-                    <th key={header.id} className="mod-has-icon">
+                    <th
+                      key={header.id}
+                      className="mod-has-icon"
+                      aria-sort={
+                        sort === 'asc' ? 'ascending' : sort === 'desc' ? 'descending' : undefined
+                      }
+                    >
                       <div
                         className={c('table-cell-wrapper')}
                         style={{
@@ -161,7 +167,15 @@ export function TableView({
                         {header.isPlaceholder ? null : (
                           <div
                             className={c('table-header')}
+                            role="button"
+                            tabIndex={0}
                             onClick={header.column.getToggleSortingHandler()}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                header.column.getToggleSortingHandler()?.(e);
+                              }
+                            }}
                           >
                             <div>
                               {flexRender(header.column.columnDef.header, header.getContext())}

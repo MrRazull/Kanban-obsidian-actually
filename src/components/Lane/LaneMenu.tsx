@@ -58,11 +58,15 @@ export function ConfirmAction({ action, cancel, onAction, lane }: ConfirmActionP
     <div className={c('action-confirm-wrapper')}>
       <div className={c('action-confirm-text')}>{actionLabels[action].description}</div>
       <div>
-        <button onClick={onAction} className={c('confirm-action-button')}>
+        <button
+          onClick={onAction}
+          className={c('confirm-action-button')}
+          aria-label={actionLabels[action].confirm}
+        >
           {actionLabels[action].confirm}
         </button>
-        <button onClick={cancel} className={c('cancel-action-button')}>
-          Cancel
+        <button onClick={cancel} className={c('cancel-action-button')} aria-label={t('Cancel')}>
+          {t('Cancel')}
         </button>
       </div>
     </div>

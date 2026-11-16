@@ -4,6 +4,7 @@ import { JSX, memo, useCallback, useContext, useState } from 'preact/compat';
 import isEqual from 'react-fast-compare';
 import { ExplicitPathContext } from 'src/dnd/components/context';
 import { moveEntity } from 'src/dnd/util/data';
+import { t } from 'src/lang/helpers';
 
 import { Icon } from '../Icon/Icon';
 import { DateAndTime, RelativeDate } from '../Item/DateAndTime';
@@ -123,31 +124,46 @@ export const ItemCell = memo(
 export const LaneCell = memo(function LaneCell({ lane, path }: { lane: Lane; path: number[] }) {
   const { stateManager } = useContext(KanbanContext);
   const search = useContext(SearchContext);
+
+  const buildLaneMenu = () => {
+    const menu = new Menu();
+    const lanes = stateManager.state.children;
+
+    for (let i = 0, len = lanes.length; i < len; i++) {
+      const l = lanes[i];
+      menu.addItem((item) =>
+        item
+          .setChecked(lane === l)
+          .setTitle(l.data.title)
+          .onClick(() => {
+            if (lane === l) return;
+            stateManager.setState((boardData) => {
+              const target = boardData.children[i];
+              return moveEntity(boardData, path, [i, target.children.length]);
+            });
+          })
+      );
+    }
+
+    return menu;
+  };
+
   return (
     <div className={c('cell-flex-wrapper')}>
       <MarkdownRenderer searchQuery={search?.query} markdownString={lane.data.title} />
       <div
+        role="button"
+        aria-label={t('Move list')}
+        tabIndex={0}
         onClick={(e) => {
-          const menu = new Menu();
-          const lanes = stateManager.state.children;
-
-          for (let i = 0, len = lanes.length; i < len; i++) {
-            const l = lanes[i];
-            menu.addItem((item) =>
-              item
-                .setChecked(lane === l)
-                .setTitle(l.data.title)
-                .onClick(() => {
-                  if (lane === l) return;
-                  stateManager.setState((boardData) => {
-                    const target = boardData.children[i];
-                    return moveEntity(boardData, path, [i, target.children.length]);
-                  });
-                })
-            );
+          buildLaneMenu().showAtMouseEvent(e);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            const rect = e.currentTarget.getBoundingClientRect();
+            buildLaneMenu().showAtPosition({ x: rect.left, y: rect.bottom });
           }
-
-          menu.showAtMouseEvent(e);
         }}
         className={classcat(['clickable-icon', c('icon-wrapper'), c('lane-menu')])}
       >

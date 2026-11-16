@@ -9,7 +9,7 @@ import { EditState, EditingState, isEditing } from '../types';
 interface ItemMenuButtonProps {
   editState: EditState;
   setEditState: Dispatch<StateUpdater<EditState>>;
-  showMenu: (e: MouseEvent, internalLinkPath?: string) => void;
+  showMenu: (e: MouseEvent | KeyboardEvent) => void;
 }
 
 export const ItemMenuButton = Preact.memo(function ItemMenuButton({
@@ -34,6 +34,14 @@ export const ItemMenuButton = Preact.memo(function ItemMenuButton({
           data-ignore-drag={true}
           onPointerDown={(e) => e.preventDefault()}
           onClick={() => setEditState(EditingState.cancel)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setEditState(EditingState.cancel);
+            }
+          }}
+          role="button"
+          tabIndex={0}
           className={`${c('item-postfix-button')} is-enabled clickable-icon`}
           aria-label={t('Cancel')}
         >
@@ -43,7 +51,15 @@ export const ItemMenuButton = Preact.memo(function ItemMenuButton({
         <a
           data-ignore-drag={true}
           onPointerDown={(e) => e.preventDefault()}
-          onClick={showMenu as any}
+          onClick={showMenu}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              showMenu(e);
+            }
+          }}
+          role="button"
+          tabIndex={0}
           className={`${c('item-postfix-button')} clickable-icon`}
           aria-label={t('More options')}
         >

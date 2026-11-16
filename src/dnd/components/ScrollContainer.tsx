@@ -12,6 +12,8 @@ interface ScrollContainerProps {
   isStatic?: boolean;
   id: string;
   index?: number;
+  role?: 'list';
+  ariaLabel?: string;
 }
 
 export function ScrollContainer({
@@ -21,11 +23,18 @@ export function ScrollContainer({
   isStatic,
   id,
   index,
+  role,
+  ariaLabel,
 }: ScrollContainerProps) {
   const { setRef, scrollRef } = useStoredScrollState(id, index);
 
   return (
-    <div ref={setRef} className={classcat([className, c('scroll-container')])}>
+    <div
+      ref={setRef}
+      className={classcat([className, c('scroll-container')])}
+      role={role}
+      aria-label={ariaLabel}
+    >
       {isStatic ? (
         children
       ) : (

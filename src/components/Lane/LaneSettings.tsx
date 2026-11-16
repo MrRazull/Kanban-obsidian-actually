@@ -18,19 +18,30 @@ export function LaneSettings({ lane, lanePath, editState }: LaneSettingsProps) {
 
   if (!isEditing(editState)) return null;
 
+  const toggleShouldMarkItemsComplete = () =>
+    boardModifiers.updateLane(
+      lanePath,
+      update(lane, {
+        data: { $toggle: ['shouldMarkItemsComplete'] },
+      })
+    );
+
   return (
     <div className={c('lane-setting-wrapper')}>
       <div className={c('checkbox-wrapper')}>
         <div className={c('checkbox-label')}>{t('Mark cards in this list as complete')}</div>
         <div
-          onClick={() =>
-            boardModifiers.updateLane(
-              lanePath,
-              update(lane, {
-                data: { $toggle: ['shouldMarkItemsComplete'] },
-              })
-            )
-          }
+          role="checkbox"
+          aria-checked={lane.data.shouldMarkItemsComplete}
+          aria-label={t('Mark cards in this list as complete')}
+          tabIndex={0}
+          onClick={toggleShouldMarkItemsComplete}
+          onKeyDown={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              e.preventDefault();
+              toggleShouldMarkItemsComplete();
+            }
+          }}
           className={`checkbox-container ${lane.data.shouldMarkItemsComplete ? 'is-enabled' : ''}`}
         />
       </div>

@@ -4,6 +4,7 @@ import {
   HoverParent,
   HoverPopover,
   Menu,
+  Notice,
   Platform,
   TFile,
   TextFileView,
@@ -19,6 +20,8 @@ import { c } from './components/helpers';
 import { Board } from './components/types';
 import { getParentWindow } from './dnd/util/getWindow';
 import { gotoNextDailyNote, gotoPrevDailyNote, hasFrontmatterKeyRaw } from './helpers';
+import { CardFilterState, normalizeCardFilter } from './helpers/cardFilters';
+import { recallCardFilter, rememberCardFilter } from './helpers/cardFilterStore';
 import { bindMarkdownEvents } from './helpers/renderMarkdown';
 import { PromiseQueue } from './helpers/util';
 import { t } from './lang/helpers';
@@ -39,6 +42,12 @@ export class KanbanView extends TextFileView implements HoverParent {
 
   activeEditor: any;
   viewSettings: KanbanViewSettings = {};
+  /**
+   * B6.4: выбранный пресет фильтра. Живёт в настройках view (layout Obsidian),
+   * плюс запоминается на сессию по пути доски, чтобы вернуться при переоткрытии.
+   * Файл доски при этом не переписывается.
+   */
+  private _cardFilter: CardFilterState | null = null;
 
   get isPrimary(): boolean {
     return this.plugin.getStateManager(this.file)?.getAView() === this;
@@ -226,6 +235,11 @@ export class KanbanView extends TextFileView implements HoverParent {
   }
 
   setViewData(data: string, clear?: boolean) {
+    // B6.6: Obsidian передаёт сюда свежее содержимое файла, в том числе когда
+    // доска изменилась не плагином. Сравниваем с последним «своим» снимком и,
+    // если файл правили извне, сбрасываем историю отмены.
+    this.plugin.getStateManager(this.file)?.handleExternalContent(data);
+
     if (!hasFrontmatterKeyRaw(data)) {
       this.plugin.kanbanFileModes[(this.leaf as any).id || this.file.path] = 'markdown';
       this.plugin.removeView(this);
@@ -279,16 +293,50 @@ export class KanbanView extends TextFileView implements HoverParent {
     this.viewSettings['list-collapse'] ??= settings['list-collapse'] || [];
   }
 
+  /** B6.4: текущий пресет фильтра (view-настройки → память сессии → none). */
+  getCardFilter(): CardFilterState {
+    if (!this._cardFilter) {
+      this._cardFilter = normalizeCardFilter(
+        this.viewSettings['card-filter'] ?? recallCardFilter(this.file?.path)
+      );
+    }
+
+    return this._cardFilter;
+  }
+
+  /**
+   * B6.4: применить пресет. Пишет только view-настройки (layout) и память
+   * сессии — файл доски и текст карточек не меняются.
+   */
+  setCardFilter(filter: CardFilterState) {
+    const normalized = normalizeCardFilter(filter);
+
+    this._cardFilter = normalized;
+    this.setViewState('card-filter', normalized);
+    rememberCardFilter(this.file?.path, normalized);
+    this.emitter.emit('card-filter', normalized);
+  }
+
   getViewState<K extends keyof KanbanViewSettings>(key: K) {
     const stateManager = this.plugin.stateManagers.get(this.file);
-    const settingVal = stateManager.getSetting(key);
-    return this.viewSettings[key] ?? settingVal;
+    // `card-filter` живёт только в настройках view, в настройках доски его нет —
+    // поэтому для него fallback-значение всегда undefined.
+    const settingVal =
+      key === 'card-filter'
+        ? undefined
+        : stateManager.getSetting(key as keyof KanbanSettings);
+
+    return this.viewSettings[key] ?? (settingVal as KanbanViewSettings[K]);
   }
 
   useViewState<K extends keyof KanbanViewSettings>(key: K) {
     const stateManager = this.plugin.stateManagers.get(this.file);
-    const settingVal = stateManager.useSetting(key);
-    return this.viewSettings[key] ?? settingVal;
+    const settingVal =
+      key === 'card-filter'
+        ? undefined
+        : stateManager.useSetting(key as keyof KanbanSettings);
+
+    return this.viewSettings[key] ?? (settingVal as KanbanViewSettings[K]);
   }
 
   getPortal() {
@@ -344,6 +392,54 @@ export class KanbanView extends TextFileView implements HoverParent {
           .setSection('pane')
           .onClick(() => {
             this.getBoardSettings();
+          });
+      });
+    // B6.6: undo/redo изменений доски прямо из меню доски.
+    const historyManager = this.plugin.getStateManager(this.file);
+
+    menu
+      .addItem((item) => {
+        item
+          .setTitle(t('Undo board change'))
+          .setIcon('lucide-undo')
+          .setSection('pane')
+          .setDisabled(!historyManager?.canUndo())
+          .onClick(() => {
+            const manager = this.plugin.getStateManager(this.file);
+
+            if (!manager?.canUndo()) {
+              new Notice(t('Nothing to undo'));
+
+              return;
+            }
+
+            const label = manager.lastChangeLabel('undo');
+
+            manager.undoBoardChange().then((ok) => {
+              if (ok) new Notice(t('Undone: {{label}}').replace('{{label}}', label ?? ''));
+            });
+          });
+      })
+      .addItem((item) => {
+        item
+          .setTitle(t('Redo board change'))
+          .setIcon('lucide-redo')
+          .setSection('pane')
+          .setDisabled(!historyManager?.canRedo())
+          .onClick(() => {
+            const manager = this.plugin.getStateManager(this.file);
+
+            if (!manager?.canRedo()) {
+              new Notice(t('Nothing to redo'));
+
+              return;
+            }
+
+            const label = manager.lastChangeLabel('redo');
+
+            manager.redoBoardChange().then((ok) => {
+              if (ok) new Notice(t('Redone: {{label}}').replace('{{label}}', label ?? ''));
+            });
           });
       })
       .addItem((item) => {

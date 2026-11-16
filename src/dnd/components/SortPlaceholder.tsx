@@ -31,7 +31,11 @@ export function SortPlaceholder({
   }, accepts);
 
   return (
-    <div ref={measureRef} className={classcat([className, c('placeholder')])}>
+    <div
+      ref={measureRef}
+      className={classcat([className, c('placeholder')])}
+      role="presentation"
+    >
       <div ref={elementRef}>
         {!isStatic ? (
           <Droppable
