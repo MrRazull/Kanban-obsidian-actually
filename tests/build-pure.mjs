@@ -28,13 +28,22 @@ const entries = {
   linkTargets: 'src/helpers/linkTargets.ts',
   promiseQueue: 'src/helpers/promiseQueue.ts',
   util: 'src/helpers/util.ts',
+  uiYield: 'src/helpers/uiYield.ts',
   taskStatus: 'src/helpers/taskStatus.ts',
   cardNavigation: 'src/helpers/cardNavigation.ts',
   cardFilters: 'src/helpers/cardFilters.ts',
+  cardReveal: 'src/helpers/cardReveal.ts',
+  namedCardViews: 'src/helpers/namedCardViews.ts',
   boardStructurePresets: 'src/helpers/boardStructurePresets.ts',
   settingsSearch: 'src/helpers/settingsSearch.ts',
   boardHistory: 'src/helpers/boardHistory.ts',
+  settingsBlock: 'src/helpers/settingsBlock.ts',
+  w2SettingsSchema: 'src/settings/w2Settings.ts',
+  subtasks: 'src/components/Item/subtasks.ts',
+  swimlanes: 'src/components/Lane/swimlanes.ts',
+  laneVisibility: 'src/components/Lane/laneVisibility.ts',
   ScrollStateManager: 'src/dnd/managers/ScrollStateManager.ts',
+  sourceDocument: 'src/parsers/sourceDocument.ts',
 };
 
 await build({

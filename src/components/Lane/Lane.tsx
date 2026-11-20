@@ -21,6 +21,9 @@ import { KanbanContext, SearchContext, SortContext } from '../context';
 import { c, generateInstanceId } from '../helpers';
 import { DataTypes, EditState, EditingState, Item, Lane } from '../types';
 import { LaneHeader } from './LaneHeader';
+import { t } from 'src/lang/helpers';
+import { FocusVisibility, getCardDueDateISO } from './laneVisibility';
+import { groupCardsBySwimlane, normalizeSwimlaneMode, SwimlaneMode } from './swimlanes';
 
 const laneAccepts = [DataTypes.Item];
 
@@ -30,6 +33,11 @@ export interface DraggableLaneProps {
   isStatic?: boolean;
   collapseDir: 'horizontal' | 'vertical';
   isCollapsed?: boolean;
+  /** W2: лейн свёрнут фокус-режимом (а не пользователем) — разворот снимает фокус. */
+  isEmptyCollapsedByFocus?: boolean;
+  onExpandFocusLane?: (laneId: string) => void;
+  /** Active transient grouping mode from the board toolbar. */
+  swimlaneMode?: SwimlaneMode;
 }
 
 function DraggableLaneRaw({
@@ -38,6 +46,9 @@ function DraggableLaneRaw({
   laneIndex,
   collapseDir,
   isCollapsed = false,
+  isEmptyCollapsedByFocus,
+  onExpandFocusLane,
+  swimlaneMode: activeSwimlaneMode,
 }: DraggableLaneProps) {
   const [editState, setEditState] = useState<EditState>(EditingState.cancel);
   const [isSorting, setIsSorting] = useState(false);
@@ -68,7 +79,31 @@ function DraggableLaneRaw({
   const isCompactPrepend = insertionMethod === 'prepend-compact';
   const shouldPrepend = isCompactPrepend || insertionMethod === 'prepend';
 
+  // W2: swim lanes. Группировка только для отображения — порядок карточек
+  // внутри групп и сам markdown доски не меняются (D38).
+  const configuredSwimlaneMode = normalizeSwimlaneMode(stateManager.useSetting('swimlane-group-by'));
+  const swimlaneMode = activeSwimlaneMode ?? configuredSwimlaneMode;
+  const swimlaneGroups = useMemo(
+    () =>
+      groupCardsBySwimlane(lane.children, swimlaneMode, (item) => ({
+        titleRaw: item.data.titleRaw,
+        tags: item.data.metadata.tags,
+        dateISO: getCardDueDateISO(item.data.titleRaw, item.data.metadata.date
+          ? item.data.metadata.date.format('YYYY-MM-DD')
+          : null),
+      }), t),
+    [lane.children, swimlaneMode]
+  );
+  const swimlaneItemIndices = useMemo(() => new Map(lane.children.map((item, index) => [item.id, index])), [lane.children]);
+
   const toggleIsCollapsed = useCallback(() => {
+    // Если лейн свёрнут фокус-режимом, «развернуть» = запомнить его в памяти
+    // фокуса, а не писать в состояние доски (D41).
+    if (isEmptyCollapsedByFocus && onExpandFocusLane) {
+      onExpandFocusLane(lane.id);
+      return;
+    }
+
     stateManager.setState((board) => {
       const collapseState = [...view.getViewState('list-collapse')];
       collapseState[laneIndex] = !collapseState[laneIndex];
@@ -77,7 +112,7 @@ function DraggableLaneRaw({
         data: { settings: { 'list-collapse': { $set: collapseState } } },
       });
     });
-  }, [stateManager, laneIndex]);
+  }, [stateManager, laneIndex, isEmptyCollapsedByFocus, onExpandFocusLane, lane.id]);
 
   const addItems = useCallback(
     (items: Item[]) => {
@@ -195,11 +230,25 @@ function DraggableLaneRaw({
                   ariaLabel={lane.data.title}
                 >
                   <SortableComponent onSortChange={setIsSorting} axis="vertical">
-                    <Items
-                      items={lane.children}
-                      isStatic={isStatic}
-                      shouldMarkItemsComplete={shouldMarkItemsComplete}
-                    />
+                    {swimlaneGroups.length > 0 ? (
+                      swimlaneGroups.map((group) => (
+                        <div className="kanban-w2-swimlane-group" key={group.key}>
+                          <div className="kanban-w2-swimlane-header">{group.label}</div>
+                          <Items
+                            items={group.items}
+                            itemIndices={swimlaneItemIndices}
+                            isStatic={isStatic}
+                            shouldMarkItemsComplete={shouldMarkItemsComplete}
+                          />
+                        </div>
+                      ))
+                    ) : (
+                      <Items
+                        items={lane.children}
+                        isStatic={isStatic}
+                        shouldMarkItemsComplete={shouldMarkItemsComplete}
+                      />
+                    )}
                     <SortPlaceholder
                       accepts={laneAccepts}
                       index={lane.children.length}
@@ -225,9 +274,14 @@ export const DraggableLane = memo(DraggableLaneRaw);
 export interface LanesProps {
   lanes: Lane[];
   collapseDir: 'horizontal' | 'vertical';
+  /** W2: результат фокус-режима. Если не передан — поведение как раньше. */
+  focusVisibility?: FocusVisibility;
+  onExpandFocusLane?: (laneId: string) => void;
+  swimlaneMode?: SwimlaneMode;
+  revealedItemId?: string | null;
 }
 
-function LanesRaw({ lanes, collapseDir }: LanesProps) {
+function LanesRaw({ lanes, collapseDir, focusVisibility, onExpandFocusLane, swimlaneMode, revealedItemId }: LanesProps) {
   const search = useContext(SearchContext);
   const { view } = useContext(KanbanContext);
   const boardView = view.useViewState(frontmatterKey) || 'board';
@@ -236,10 +290,20 @@ function LanesRaw({ lanes, collapseDir }: LanesProps) {
   return (
     <>
       {lanes.map((lane, i) => {
+        const containsReveal = !!revealedItemId && lane.children.some((item) => item.id === revealedItemId);
+        if (focusVisibility?.hidden.includes(lane.id) && !containsReveal) return null;
+
         return (
           <DraggableLane
             collapseDir={collapseDir}
-            isCollapsed={(search?.query && !search.lanes.has(lane)) || !!collapseState[i]}
+            isCollapsed={!containsReveal && (
+              (search?.query && !search.lanes.has(lane)) ||
+              !!collapseState[i] ||
+              !!focusVisibility?.collapsed.includes(lane.id)
+            )}
+            isEmptyCollapsedByFocus={!containsReveal && !!focusVisibility?.collapsed.includes(lane.id)}
+            onExpandFocusLane={onExpandFocusLane}
+            swimlaneMode={swimlaneMode}
             key={boardView + lane.id}
             lane={lane}
             laneIndex={i}

@@ -11,6 +11,7 @@ import { DateAndTime, RelativeDate } from '../Item/DateAndTime';
 import { ItemCheckbox } from '../Item/ItemCheckbox';
 import { ItemContent, useDatePickers } from '../Item/ItemContent';
 import { useItemMenu } from '../Item/ItemMenu';
+import { BulkCardSelectionControl } from '../BulkCardSelection';
 import { MarkdownRenderer } from '../MarkdownRenderer/MarkdownRenderer';
 import { KanbanContext, SearchContext } from '../context';
 import { c, useGetDateColorFn } from '../helpers';
@@ -51,7 +52,7 @@ export const DateCell = memo(function DateCell({
 
 export const ItemCell = memo(
   function ItemCell({ item, lane, path }: { item: Item; lane: Lane; path: number[] }) {
-    const { stateManager, boardModifiers } = useContext(KanbanContext);
+    const { stateManager, boardModifiers, view } = useContext(KanbanContext);
     const search = useContext(SearchContext);
     const [editState, setEditState] = useState<EditState>(null);
     const shouldMarkItemsComplete = !!lane.data.shouldMarkItemsComplete;
@@ -61,6 +62,7 @@ export const ItemCell = memo(
       item,
       setEditState,
       stateManager,
+      view,
       path,
     });
 
@@ -90,8 +92,12 @@ export const ItemCell = memo(
           // eslint-disable-next-line react/no-unknown-property
           onDblClick={onDoubleClick}
           className={c('item-content-wrapper')}
+          data-item-id={item.id}
+          data-card-block-id={item.data.blockId || undefined}
+          tabIndex={-1}
         >
           <div className={c('item-title-wrapper')}>
+            <BulkCardSelectionControl item={item} />
             <ItemCheckbox
               boardModifiers={boardModifiers}
               item={item}

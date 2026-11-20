@@ -1,4 +1,5 @@
 import { GenerationQueue, QueueIdleResult } from './promiseQueue';
+import { yieldToUi, type UiYieldHost } from './uiYield';
 
 const { compare } = new Intl.Collator(undefined, {
   usage: 'sort',
@@ -41,10 +42,13 @@ type QAble = () => Promise<any>;
 export class PromiseQueue {
   private inner: GenerationQueue;
 
-  constructor(onComplete: (result: QueueIdleResult) => void) {
+  constructor(
+    onComplete: (result: QueueIdleResult) => void,
+    getHost: () => UiYieldHost = () => activeWindow,
+  ) {
     this.inner = new GenerationQueue({
       onComplete,
-      yieldToMain: () => new Promise((res) => activeWindow.setTimeout(res)),
+      yieldToMain: () => yieldToUi(getHost()),
     });
   }
 

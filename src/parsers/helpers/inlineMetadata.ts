@@ -430,7 +430,8 @@ function extractSpecialTaskFields(line: string): InlineField[] {
 
 export function extractInlineFields(
   line: string,
-  includeTaskFields: boolean = false
+  includeTaskFields: boolean = false,
+  protectedTaskRanges: readonly { start: number; end: number }[] = []
 ): InlineField[] | null {
   const dv = getDataviewPlugin();
   const tasks = getTasksPlugin();
@@ -452,7 +453,21 @@ export function extractInlineFields(
     }
   }
 
-  if (tasks && includeTaskFields) fields = fields.concat(extractSpecialTaskFields(line));
+  if (protectedTaskRanges.length) {
+    fields = fields.filter((field) =>
+      !taskFields.has(field.key) ||
+      !protectedTaskRanges.some(({ start, end }) => field.start < end && field.end > start)
+    );
+  }
+  if (tasks && includeTaskFields) {
+    // Mask code and link syntax before scanning so a literal lookalike does
+    // not consume the first match for a real task field later on the line.
+    let taskLine = line;
+    for (const { start, end } of protectedTaskRanges) {
+      taskLine = taskLine.slice(0, start) + '\0'.repeat(end - start) + taskLine.slice(end);
+    }
+    fields = fields.concat(extractSpecialTaskFields(taskLine));
+  }
 
   fields.sort((a, b) => a.start - b.start);
 

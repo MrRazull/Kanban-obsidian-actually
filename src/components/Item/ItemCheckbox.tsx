@@ -13,6 +13,7 @@ interface ItemCheckboxProps {
   path: Path;
   item: Item;
   shouldMarkItemsComplete: boolean;
+  forceShowCheckbox?: boolean;
   stateManager: StateManager;
   boardModifiers: BoardModifiers;
 }
@@ -23,8 +24,9 @@ export const ItemCheckbox = memo(function ItemCheckbox({
   item,
   stateManager,
   boardModifiers,
+  forceShowCheckbox = false,
 }: ItemCheckboxProps) {
-  const shouldShowCheckbox = stateManager.useSetting('show-checkboxes');
+  const shouldShowCheckbox = stateManager.useSetting('show-checkboxes') || forceShowCheckbox;
 
   const [isCtrlHoveringCheckbox, setIsCtrlHoveringCheckbox] = useState(false);
   const [isHoveringCheckbox, setIsHoveringCheckbox] = useState(false);
@@ -34,8 +36,15 @@ export const ItemCheckbox = memo(function ItemCheckbox({
     if (updates) {
       const [itemStrings, checkChars, thisIndex] = updates;
       const replacements: Item[] = itemStrings.map((str, i) => {
-        const next = stateManager.getNewItem(str, checkChars[i]);
-        if (i === thisIndex) next.id = item.id;
+        // The existing task is an edit; only a newly generated recurring task
+        // goes through the creation-date factory.
+        const next = i === thisIndex
+          ? stateManager.parser.newItem(str, checkChars[i])
+          : stateManager.getNewItem(str, checkChars[i]);
+        if (i === thisIndex) {
+          next.id = item.id;
+          next.data.blockId = item.data.blockId;
+        }
         return next;
       });
 

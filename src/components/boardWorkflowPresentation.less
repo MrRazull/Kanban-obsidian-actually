@@ -1,0 +1,292 @@
+/* Additive presentation for the opt-in workflow UI. No board style or writer changes. */
+.kanban-workflow-column-navigation {
+  display: none;
+}
+
+.kanban-workflow-bulk-status-hint {
+  display: none;
+}
+
+.kanban-workflow-bulk-card-label,
+.kanban-workflow-selected-label {
+  display: none;
+}
+
+.kanban-plugin--workflow-ui {
+  .kanban-plugin__board-controls[hidden],
+  .kanban-plugin__search-wrapper[hidden] {
+    display: none;
+  }
+
+  .kanban-plugin__workflow-controls-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+
+    .kanban-plugin__card-filters,
+    .kanban-plugin__saved-view-bar {
+      border-color: transparent;
+      background: transparent;
+      border-radius: 0;
+    }
+  }
+
+  .kanban-plugin__workflow-controls-label {
+    margin-inline: 4px;
+    color: var(--text-muted);
+    font-size: var(--font-ui-smaller);
+    font-weight: var(--font-medium);
+  }
+
+  .kanban-plugin__workspace-discussion-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: normal;
+    height: auto;
+    min-height: var(--input-height);
+    max-width: 100%;
+  }
+
+  .kanban-plugin__workspace-discussion-toggle[aria-pressed='true'] {
+    color: var(--text-on-accent);
+    background-color: var(--interactive-accent);
+  }
+
+  .kanban-plugin__workspace-agenda-count {
+    color: inherit;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .kanban-plugin__item-title-wrapper {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    column-gap: var(--size-4-1);
+  }
+
+  .kanban-plugin__item-title {
+    flex: 1 1 9rem;
+    width: auto;
+    min-width: 6rem;
+    line-height: 1.4;
+  }
+
+  .kanban-plugin__item-markdown {
+    min-width: 0;
+
+    .markdown-preview-view {
+      line-height: 1.4;
+    }
+
+    .markdown-preview-view > :first-child {
+      margin-block-start: 0;
+    }
+
+    .markdown-preview-view > p:first-child {
+      color: var(--text-normal);
+      font-size: 1.02em;
+      font-weight: 600;
+      line-height: 1.35;
+    }
+
+    .markdown-preview-view > :last-child {
+      margin-block-end: 0;
+    }
+  }
+
+  .kanban-plugin__item-metadata {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--size-4-2);
+    row-gap: 2px;
+    margin-block-start: var(--size-4-1);
+    padding-block-start: 0;
+    color: var(--text-muted);
+    font-size: var(--font-smaller);
+  }
+
+  .kanban-plugin__item-metadata > span {
+    flex: 0 1 auto;
+  }
+
+  .kanban-workflow-details-button {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    min-height: 28px;
+    margin: 0;
+    padding: 4px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-s);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+
+    .kanban-plugin__icon {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      --icon-size: 1rem;
+    }
+
+    &:hover {
+      border-color: var(--background-modifier-border);
+      background: var(--background-modifier-hover);
+      color: var(--text-normal);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--interactive-accent);
+      outline-offset: 2px;
+    }
+  }
+
+  .kanban-plugin__board .kanban-workflow-bulk-card-control {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    margin-inline-end: 2px;
+    padding: 1px 5px;
+    border: 1px solid hsla(var(--interactive-accent-hsl), 0.45);
+    border-radius: var(--radius-s);
+    background: var(--background-primary-alt);
+    color: var(--text-muted);
+  }
+
+  .kanban-plugin__board .kanban-workflow-bulk-card-checkbox {
+    margin: 0;
+  }
+
+  .kanban-plugin__board .kanban-workflow-bulk-card-label,
+  .kanban-plugin__board .kanban-workflow-selected-label {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+    line-height: 1.2;
+  }
+
+  .kanban-plugin__board .kanban-workflow-bulk-card-label {
+    color: var(--text-accent);
+    font-size: 0.72em;
+  }
+
+  .kanban-plugin__board .kanban-workflow-selected-label {
+    padding: 1px 4px;
+    border-radius: var(--radius-s);
+    background: hsla(var(--interactive-accent-hsl), 0.14);
+    color: var(--text-accent);
+    font-size: 0.68em;
+    font-weight: 600;
+  }
+
+  .kanban-plugin__board .kanban-plugin__item:has(.kanban-workflow-selected-label) {
+    border-color: var(--interactive-accent);
+    box-shadow: 0 0 0 1px hsla(var(--interactive-accent-hsl), 0.38);
+  }
+
+  .kanban-workflow-bulk-status-hint {
+    display: inline-flex;
+    flex: 0 1 auto;
+    align-items: center;
+    color: var(--text-muted);
+    font-size: var(--font-smaller);
+  }
+
+  .kanban-workflow-column-navigation {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--size-4-2);
+    margin: var(--size-4-2) var(--size-4-2) 0;
+    padding: var(--size-4-1) var(--size-4-2);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-s);
+    background: var(--background-primary);
+  }
+
+  .kanban-workflow-column-navigation-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 30px;
+    max-width: 100%;
+    padding: 4px 8px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-s);
+    background: var(--background-secondary);
+    color: var(--text-normal);
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:first-child {
+      justify-self: start;
+    }
+
+    &:last-child {
+      justify-self: end;
+    }
+
+    .kanban-plugin__icon {
+      display: flex;
+      flex: 0 0 auto;
+      --icon-size: 1rem;
+    }
+
+    &:hover:not(:disabled) {
+      background: var(--background-modifier-hover);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--interactive-accent);
+      outline-offset: 2px;
+    }
+
+    &:disabled {
+      color: var(--text-faint);
+      cursor: not-allowed;
+      opacity: 0.65;
+    }
+  }
+
+  .kanban-workflow-column-navigation-range {
+    color: var(--text-muted);
+    font-size: var(--font-smaller);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    white-space: nowrap;
+  }
+}
+
+@container kanban-workspace-view (max-width: 480px) {
+  .kanban-workflow-column-navigation {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: var(--size-4-1);
+    margin-inline: var(--size-4-1);
+  }
+
+  .kanban-workflow-column-navigation-button {
+    min-width: 30px;
+    padding-inline: 5px;
+  }
+
+  .kanban-workflow-column-navigation-label {
+    display: none;
+  }
+
+  .kanban-workflow-column-navigation-range {
+    font-size: 0.75rem;
+  }
+
+  .kanban-workflow-bulk-status-hint {
+    flex-basis: 100%;
+  }
+}

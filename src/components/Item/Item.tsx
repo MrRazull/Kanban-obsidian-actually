@@ -14,9 +14,14 @@ import { DndManagerContext } from 'src/dnd/components/context';
 import { useDragHandle } from 'src/dnd/managers/DragManager';
 import { getAdjacentCardIndex, shouldHandleCardArrow } from 'src/helpers/cardNavigation';
 import { frontmatterKey } from 'src/parsers/common';
+import { t } from 'src/lang/helpers';
+import { collectDoneSymbols, isDoneSymbol } from 'src/helpers/taskStatus';
 
+import { BulkCardSelectionControl } from '../BulkCardSelection';
+import { Icon } from '../Icon/Icon';
 import { KanbanContext, CardFilterContext, SearchContext } from '../context';
 import { c } from '../helpers';
+import { getPriorityLevel } from '../Lane/swimlanes';
 import { EditState, EditingState, Item, isEditing } from '../types';
 import { ItemCheckbox } from './ItemCheckbox';
 import { ItemContent } from './ItemContent';
@@ -24,6 +29,7 @@ import { useItemMenu } from './ItemMenu';
 import { ItemMenuButton } from './ItemMenuButton';
 import { ItemMetadata } from './MetadataTable';
 import { getItemClassModifiers } from './helpers';
+import { describeSubtasks, normalizeSubtaskDisplay } from './subtasks';
 
 export interface DraggableItemProps {
   item: Item;
@@ -48,8 +54,26 @@ const ItemInner = memo(function ItemInner({
   searchQuery,
   isStatic,
 }: ItemInnerProps) {
-  const { stateManager, boardModifiers } = useContext(KanbanContext);
+  const { stateManager, boardModifiers, view, workflowUi, openCardDetails } = useContext(KanbanContext);
   const [editState, setEditState] = useState<EditState>(EditingState.cancel);
+
+  // W2: цвет карточки по приоритету и индикатор подзадач. Оба параметра —
+  // только отображение: ни `item`, ни файл доски не меняются (D31, D38, D42).
+  const colorByPriority = stateManager.useSetting('card-color-by-priority');
+  const subtaskDisplay = normalizeSubtaskDisplay(stateManager.useSetting('subtask-display'));
+
+  const priorityLevel = colorByPriority
+    ? getPriorityLevel(item.data.titleRaw, item.data.metadata.tags)
+    : 0;
+  const priorityClass = priorityLevel ? `kanban-w2-priority-p${priorityLevel}` : null;
+
+  const subtaskDoneSymbols = subtaskDisplay.indicator
+    ? collectDoneSymbols((stateManager.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings?.statusSettings ?? null)
+    : [];
+  const subtaskProgress = subtaskDisplay.indicator
+    ? describeSubtasks(item.data.titleRaw, char => isDoneSymbol(char, subtaskDoneSymbols))
+    : null;
+  const subtaskIndicator = subtaskProgress?.indicator || '';
 
   const dndManager = useContext(DndManagerContext);
 
@@ -77,6 +101,7 @@ const ItemInner = memo(function ItemInner({
     item,
     setEditState: setEditState,
     stateManager,
+    view,
     path,
   });
 
@@ -114,15 +139,17 @@ const ItemInner = memo(function ItemInner({
       // eslint-disable-next-line react/no-unknown-property
       onDblClick={onDoubleClick}
       onContextMenu={onContextMenu}
-      className={c('item-content-wrapper')}
+      className={classcat([c('item-content-wrapper'), priorityClass])}
       {...ignoreAttr}
     >
       <div className={c('item-title-wrapper')} {...ignoreAttr}>
+        <BulkCardSelectionControl item={item} showLabel />
         <ItemCheckbox
           boardModifiers={boardModifiers}
           item={item}
           path={path}
           shouldMarkItemsComplete={shouldMarkItemsComplete}
+          forceShowCheckbox={subtaskDisplay.cardCheckbox}
           stateManager={stateManager}
         />
         <ItemContent
@@ -132,6 +159,35 @@ const ItemInner = memo(function ItemInner({
           editState={editState}
           isStatic={isStatic}
         />
+        {workflowUi && openCardDetails && !isStatic && !isEditing(editState) && (
+          <button
+            type="button"
+            className="kanban-workflow-details-button clickable-icon"
+            data-ignore-drag={true}
+            aria-label={t('Open card details')}
+            title={t('Open card details')}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              openCardDetails(item.id, event.currentTarget);
+            }}
+            // eslint-disable-next-line react/no-unknown-property
+            onDblClick={(event) => event.stopPropagation()}
+          >
+            <Icon name="lucide-file-text" />
+          </button>
+        )}
+        {subtaskProgress && subtaskIndicator && (
+          <span className="kanban-w2-subtask-indicator" aria-label={
+            t('Completed subtasks: {done} of {total}')
+              .replace('{done}', String(subtaskProgress.summary.done))
+              .replace('{total}', String(subtaskProgress.summary.total))
+          }>
+            {subtaskIndicator}
+          </span>
+        )}
+        {priorityLevel > 0 && <span className="kanban-w2-priority-label">{`P${priorityLevel}`}</span>}
         <ItemMenuButton editState={editState} setEditState={setEditState} showMenu={showItemMenu} />
       </div>
       <ItemMetadata searchQuery={isMatch ? searchQuery : undefined} item={item} />
@@ -179,7 +235,7 @@ export const DraggableItem = memo(function DraggableItem(props: DraggableItemPro
 
     if (!list || !wrapper) return;
 
-    const cards = Array.from(list.querySelectorAll(':scope > [role="listitem"]'));
+    const cards = Array.from(list.querySelectorAll(':scope > [role="listitem"], :scope > .kanban-w2-swimlane-group > [role="listitem"]'));
     const nextIndex = getAdjacentCardIndex(cards.indexOf(wrapper), direction, cards.length);
 
     // Границы списка: фокус остаётся на месте, но страница не должна
@@ -202,6 +258,7 @@ export const DraggableItem = memo(function DraggableItem(props: DraggableItemPro
       role={props.listItem ? 'listitem' : undefined}
       tabIndex={props.listItem ? 0 : undefined}
       data-item-id={props.listItem ? props.item.id : undefined}
+      data-card-block-id={props.item.data.blockId || undefined}
       onKeyDown={props.listItem ? onKeyDown : undefined}
     >
       <div ref={elementRef} className={classcat([c('item'), ...classModifiers])}>
@@ -232,9 +289,10 @@ interface ItemsProps {
   isStatic?: boolean;
   items: Item[];
   shouldMarkItemsComplete: boolean;
+  itemIndices?: Map<string, number>;
 }
 
-export const Items = memo(function Items({ isStatic, items, shouldMarkItemsComplete }: ItemsProps) {
+export const Items = memo(function Items({ isStatic, items, shouldMarkItemsComplete, itemIndices }: ItemsProps) {
   const search = useContext(SearchContext);
   const cardFilter = useContext(CardFilterContext);
   const { view } = useContext(KanbanContext);
@@ -245,14 +303,15 @@ export const Items = memo(function Items({ isStatic, items, shouldMarkItemsCompl
       {items.map((item, i) => {
         // B6.4: фильтр-пресет скрывает карточку только в отображении; сам item
         // не меняется, поэтому файл доски остаётся прежним.
-        const hiddenBySearch = search?.query && !search.items.has(item);
-        const hiddenByFilter = cardFilter?.isActive && !cardFilter.matches(item);
+        const isRevealTarget = cardFilter?.revealedItemId === item.id;
+        const hiddenBySearch = !isRevealTarget && search?.query && !search.items.has(item);
+        const hiddenByFilter = !isRevealTarget && cardFilter?.isActive && !cardFilter.matches(item);
 
         return hiddenBySearch || hiddenByFilter ? null : (
           <DraggableItem
             key={boardView + item.id}
             item={item}
-            itemIndex={i}
+            itemIndex={itemIndices?.get(item.id) ?? i}
             shouldMarkItemsComplete={shouldMarkItemsComplete}
             isStatic={isStatic}
             listItem

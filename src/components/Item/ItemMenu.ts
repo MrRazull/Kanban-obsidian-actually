@@ -1,7 +1,8 @@
 import update from 'immutability-helper';
-import { Menu, Platform } from 'obsidian';
+import { Menu, Notice, Platform } from 'obsidian';
 import { Dispatch, StateUpdater, useCallback } from 'preact/hooks';
 import { StateManager } from 'src/StateManager';
+import { KanbanView } from 'src/KanbanView';
 import { Path } from 'src/dnd/types';
 import { moveEntity } from 'src/dnd/util/data';
 import { createNoteFromCard } from 'src/helpers/createNoteFromCard';
@@ -27,6 +28,7 @@ interface UseItemMenuParams {
   path: Path;
   boardModifiers: BoardModifiers;
   stateManager: StateManager;
+  view: KanbanView;
 }
 
 export function useItemMenu({
@@ -35,6 +37,7 @@ export function useItemMenu({
   path,
   boardModifiers,
   stateManager,
+  view,
 }: UseItemMenuParams) {
   return useCallback(
     (e: MouseEvent | KeyboardEvent) => {
@@ -49,6 +52,8 @@ export function useItemMenu({
           : { x: e.clientX, y: e.clientY };
       const hasDate = !!item.data.metadata.date;
       const hasTime = !!item.data.metadata.time;
+      const tasksApi = (stateManager.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.apiV1;
+      const canEditWithTasks = typeof tasksApi?.editTaskLineModal === 'function';
 
       const menu = new Menu().addItem((i) => {
         i.setIcon('lucide-edit')
@@ -57,6 +62,24 @@ export function useItemMenu({
       });
 
       menu
+        .addItem((i) => {
+          i.setIcon('lucide-list-edit')
+            .setTitle(t('Edit task through Tasks'))
+            .setDisabled(!canEditWithTasks)
+            .onClick(async () => {
+              if (!canEditWithTasks) {
+                new Notice(t('Could not edit task through Tasks.'));
+                return;
+              }
+
+              try {
+                await view.plugin.runtime.editCardWithTasks(view.file, item.id);
+              } catch (error) {
+                console.error('[kanban] Tasks editor failed', error);
+                new Notice(t('Could not edit task through Tasks.'));
+              }
+            });
+        })
         .addItem((i) => {
           i.setIcon('lucide-file-plus-2')
             .setTitle(t('New note from card'))
@@ -304,6 +327,6 @@ export function useItemMenu({
 
       menu.showAtPosition(coordinates);
     },
-    [setEditState, item, path, boardModifiers, stateManager]
+    [setEditState, item, path, boardModifiers, stateManager, view]
   );
 }

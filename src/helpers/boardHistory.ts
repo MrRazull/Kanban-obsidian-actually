@@ -125,7 +125,7 @@ export function pushBoardHistoryEntry(
 
   const last = state.undo[state.undo.length - 1];
   const canMerge =
-    !!last && last.label === label && at - last.at >= 0 && at - last.at <= mergeWindowMs;
+    mergeWindowMs > 0 && !!last && last.label === label && at - last.at >= 0 && at - last.at <= mergeWindowMs;
 
   const nextEntry: BoardHistoryEntry = { before, after, label, at };
   const undo = canMerge

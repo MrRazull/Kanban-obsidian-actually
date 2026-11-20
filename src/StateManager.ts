@@ -1,5 +1,5 @@
 import update from 'immutability-helper';
-import { App, TFile, moment } from 'obsidian';
+import { App, Notice, TFile, moment } from 'obsidian';
 import { useEffect, useState } from 'preact/compat';
 
 import { KanbanView } from './KanbanView';
@@ -24,7 +24,25 @@ import {
   redoBoardHistory,
   undoBoardHistory,
 } from './helpers/boardHistory';
+import { buildSettingsPatch, decideSettingsWrite } from './helpers/settingsBlock';
 import { t } from './lang/helpers';
+import { withCreationDate } from './features/cardTemplates';
+import { getBoardWriteQueueState } from './helpers/boardWriteQueue';
+
+/**
+ * W2-A: ключ-аварийный выключатель точечной записи настроек (D36, §1 контракта).
+ * Отсутствие ключа = включено; `false` возвращает старое поведение через
+ * `boardToMd`. Ключ добавляется в типы потоком w2-settings, поэтому читаем его
+ * как unknown и не падаем, пока типов ещё нет.
+ */
+const TARGETED_SETTINGS_WRITE_KEY = 'targeted-settings-write';
+
+export interface BoardCommit {
+  before: string;
+  after: string;
+  label: string;
+  at: number;
+}
 
 export class StateManager {
   onEmpty: () => void;
@@ -44,26 +62,42 @@ export class StateManager {
 
   /** B6.6: снимки markdown для undo/redo. */
   history: BoardHistoryState;
-  /** B6.6: метка следующей записи истории (ставится вызывающим кодом). */
-  private pendingHistoryLabel: string | null = null;
   /** B6.6: уведомление о сбросе истории из-за внешнего изменения. */
   onHistoryInvalidated: ((message: string) => void) | null = null;
+  onBoardCommitted: ((commit: BoardCommit) => void | Promise<void>) | null = null;
+
+  /**
+   * W2-A (D44): по каким файлам уже показано уведомление/предупреждение об
+   * отказе точечной записи — чтобы не спамить при повторных попытках.
+   */
+  private targetedWriteNotified: Set<string> = new Set();
+  private targetedWriteWarned: Set<string> = new Set();
+  private writeQueueState: { tail: Promise<void> };
+  private get writeQueue(): Promise<void> { return this.writeQueueState.tail; }
+  private set writeQueue(value: Promise<void>) { this.writeQueueState.tail = value; }
+  private acceptingRequests = true;
+  private stateRevision = 0;
+  ready: Promise<void> = Promise.resolve();
 
   constructor(
     app: App,
-    initialView: KanbanView,
+    initialView: KanbanView | null,
     initialData: string,
     onEmpty: () => void,
-    getGlobalSettings: () => KanbanSettings
+    getGlobalSettings: () => KanbanSettings,
+    headlessFile?: TFile
   ) {
     this.app = app;
-    this.file = initialView.file;
+    this.file = initialView?.file || headlessFile;
+    if (!this.file) throw new Error('A board manager requires an exact file');
+    this.writeQueueState = getBoardWriteQueueState(app.vault, this.file);
     this.onEmpty = onEmpty;
     this.getGlobalSettings = getGlobalSettings;
     this.parser = new ListFormat(this);
     this.history = createBoardHistory(50, initialData);
 
-    this.registerView(initialView, initialData, true);
+    if (initialView) this.ready = this.registerView(initialView, initialData, true);
+    else this.setState(this.getParsedBoard(initialData), false);
   }
 
   getAView(): KanbanView {
@@ -75,12 +109,22 @@ export class StateManager {
   }
 
   async registerView(view: KanbanView, data: string, shouldParseData: boolean) {
+    const readFresh = this.viewSet.size === 0 && !!this.state;
     if (!this.viewSet.has(view)) {
       this.viewSet.add(view);
     }
 
     // This helps delay blocking the UI until the the loading indicator is displayed
     await new Promise((res) => activeWindow.setTimeout(res, 10));
+    if (!this.viewSet.has(view)) return;
+
+    if (readFresh) {
+      await this.flushPendingWrites();
+      data = await this.app.vault.read(this.file);
+      this.handleExternalContent(data);
+      shouldParseData = true;
+    }
+    if (!this.viewSet.has(view)) return;
 
     if (shouldParseData) {
       await this.newBoard(view, data);
@@ -119,34 +163,353 @@ export class StateManager {
     }
   }
 
-  saveToDisk() {
+  private enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.writeQueue.then(operation);
+    this.writeQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  /** D64: drain accepted writes but reject callbacks from unloaded UI/modals. */
+  retire(): void { this.acceptingRequests = false; }
+
+  private isCurrentFile(): boolean {
+    const lookup = this.app.vault.getAbstractFileByPath;
+    return typeof lookup !== 'function' || lookup.call(this.app.vault, this.file.path) === this.file;
+  }
+
+  /** Wait until all plugin-owned board writes queued so far have settled. */
+  async flushPendingWrites(): Promise<void> {
+    while (true) {
+      const pending = this.writeQueue;
+      await pending;
+      if (pending === this.writeQueue) return;
+    }
+  }
+
+  /** D63: commands on open/closed boards share this exact writer and history. */
+  async transact(mutator: (current: Board) => Board | null, label = 'Изменение доски'): Promise<boolean> {
+    if (!this.acceptingRequests) throw new Error('Плагин выгружен; откройте команду заново.');
+    return this.enqueueWrite(async () => {
+      if (!this.isCurrentFile()) throw new Error('Файл доски удалён или заменён; изменение отменено.');
+      const text = await this.app.vault.read(this.file);
+      this.handleExternalContent(text);
+      const base = this.getParsedBoard(text);
+      if (base.data.errors.length || !base.data.frontmatter?.[frontmatterKey]) throw new Error('Cannot edit a file without valid Kanban frontmatter');
+      this.setState(base, false);
+      const desired = mutator(base);
+      if (!desired || desired === base) return false;
+      this.setState(desired, false);
+      const revision = ++this.stateRevision;
+      return this.persistBoardChange(base, this.state, label, revision, false);
+    });
+  }
+
+  private async committed(before: string, after: string, label: string): Promise<void> {
+    if (!this.onBoardCommitted || before === after) return;
+    try { await this.onBoardCommitted({ before, after, label, at: Date.now() }); }
+    catch (error) {
+      console.error('[kanban] board was saved but journal append failed', error);
+      new Notice('The board was saved, but its journal could not be updated. Check the journal path and file access.');
+    }
+  }
+
+  private saveToDisk(
+    baseBoard: Board,
+    desiredBoard: Board,
+    historyLabel: string,
+    revision: number
+  ): Promise<boolean> {
     if (this.state.data.errors.length > 0) {
-      return;
+      return Promise.resolve(false);
     }
 
-    const view = this.getAView();
+    return this.enqueueWrite(() => this.persistBoardChange(
+      baseBoard, desiredBoard, historyLabel, revision
+    ));
+  }
 
-    if (view) {
-      const fileStr = this.parser.boardToMd(this.state);
+  private applyBoardChange(
+    currentMarkdown: string,
+    baseBoard: Board,
+    desiredBoard: Board
+  ): ReturnType<BaseFormat['applyBoardChange']> {
+    return this.parser.applyBoardChange(currentMarkdown, baseBoard, desiredBoard);
+  }
 
-      // B6.6: каждая запись, инициированная плагином, попадает в историю.
-      // Пакетные операции с одинаковой меткой склеиваются в одну транзакцию
-      // (см. mergeWindowMs в helpers/boardHistory).
-      const before = this.history.knownContent ?? view.data ?? '';
-      this.history = pushBoardHistoryEntry(this.history, {
-        before,
-        after: fileStr,
-        label: this.pendingHistoryLabel || 'Изменение доски',
-        at: Date.now(),
-      });
-      this.pendingHistoryLabel = null;
+  private acceptCommittedContent(text: string, revision: number): void {
+    this.viewSet.forEach((view) => { view.data = text; });
+    this.history = noteBoardHistoryContent(this.history, text);
 
-      view.requestSaveToDisk(fileStr);
-
-      this.viewSet.forEach((view) => {
-        view.data = fileStr;
-      });
+    // A newer structural edit may already be optimistic in memory and queued.
+    // Keep it visible; its own process transaction will rebase it on this text.
+    if (revision === this.stateRevision) {
+      this.setState(this.getParsedBoard(text), false);
     }
+  }
+
+  private async reconcileFailedBoardWrite(revision: number): Promise<void> {
+    try {
+      const current = await this.app.vault.read(this.file);
+      this.handleExternalContent(current);
+      this.acceptCommittedContent(current, revision);
+    } catch (e) {
+      console.error('[kanban] could not reconcile board after failed write', e);
+    }
+  }
+
+  private async persistBoardChange(
+    baseBoard: Board,
+    desiredBoard: Board,
+    historyLabel: string,
+    revision: number,
+    mergeHistory = true
+  ): Promise<boolean> {
+    if (!this.isCurrentFile()) return false;
+    let before: string | undefined;
+    let after: string | undefined;
+    let conflictReason: string | undefined;
+    let noChange = false;
+    const abort = new Error('Board change was not applied');
+
+    try {
+      after = await this.app.vault.process(this.file, (current) => {
+        before = current;
+        const decision = this.applyBoardChange(current, baseBoard, desiredBoard);
+
+        if (decision.ok === false) {
+          conflictReason = decision.reason;
+          throw abort;
+        }
+
+        if (!decision.changed || decision.text === current) {
+          noChange = true;
+          throw abort;
+        }
+
+        return decision.text;
+      });
+    } catch (e) {
+      if (e !== abort) {
+        console.error('[kanban] structural board write failed', e);
+      }
+      await this.reconcileFailedBoardWrite(revision);
+
+      if (conflictReason) {
+        new Notice('Board change was not saved because it conflicts with an external edit. Reload the board and retry.');
+      } else if (!noChange && e !== abort) {
+        new Notice('Board was not saved. Check file access and try again.');
+      }
+
+      return false;
+    }
+
+    if (typeof before !== 'string' || typeof after !== 'string') {
+      console.error('[kanban] structural board write returned no committed text');
+      await this.reconcileFailedBoardWrite(revision);
+      new Notice('Board was not saved. Check file access and try again.');
+      return false;
+    }
+
+    if (before === after) {
+      this.acceptCommittedContent(after, revision);
+      return false;
+    }
+
+    this.handleExternalContent(before);
+    this.history = pushBoardHistoryEntry(this.history, {
+      before,
+      after,
+      label: historyLabel,
+      at: Date.now(),
+    }, mergeHistory ? {} : { mergeWindowMs: 0 });
+    this.acceptCommittedContent(after, revision);
+    await this.committed(before, after, historyLabel);
+    return true;
+  }
+
+  /**
+   * W2-A (P0.1): включена ли точечная запись блока настроек.
+   *
+   * Приоритет как у остальных настроек: значение доски важнее глобального.
+   * Отсутствие ключа трактуется как `true` (D31: новое поведение описывается
+   * ключом, но аварийный выключатель должен работать и без него).
+   */
+  isTargetedSettingsWriteEnabled(): boolean {
+    const localSettings = this.state?.data?.settings as Record<string, unknown> | undefined;
+    const localValue = localSettings?.[TARGETED_SETTINGS_WRITE_KEY];
+
+    if (localValue !== undefined) return localValue !== false;
+
+    const globalSettings = this.getGlobalSettings() as Record<string, unknown> | undefined;
+    const globalValue = globalSettings?.[TARGETED_SETTINGS_WRITE_KEY];
+
+    return globalValue !== false;
+  }
+
+  /**
+   * W2-A (P0.1, D44): публичный API записи настроек доски без перезаписи карточек.
+   *
+   * Возвращает `true`, только если файл действительно записан. Если блок настроек
+   * не хвостовой или JSON битый — писать нельзя: файл не трогаем, `boardToMd` не
+   * вызываем (он теряет настройки и утаскивает текст после блока в тело доски),
+   * показываем одно уведомление и возвращаем `false`.
+   */
+  updateViewSettings(patch: Record<string, unknown>): Promise<boolean> {
+    if (!this.acceptingRequests) return Promise.resolve(false);
+    const revision = this.stateRevision;
+    return this.enqueueWrite(() => this.persistViewSettings(patch, revision));
+  }
+
+  private async persistViewSettings(
+    patch: Record<string, unknown>,
+    revision: number
+  ): Promise<boolean> {
+    if (!this.isCurrentFile()) return false;
+    if (!this.isTargetedSettingsWriteEnabled()) {
+      const baseBoard = this.state;
+      const desiredBoard = update(baseBoard, {
+        data: { settings: { $set: this.applySettingsPatchToState(patch) } },
+      });
+      const fallbackRevision = ++this.stateRevision;
+
+      // We are already inside the per-board queue. Persist through its current
+      // transaction instead of calling setState, which would enqueue behind us.
+      return await this.persistBoardChange(
+        baseBoard,
+        desiredBoard,
+        t('Board settings changed'),
+        fallbackRevision
+      );
+    }
+
+    let before: string;
+    let after: string;
+    const cancelled = new Error('No targeted settings write required');
+    let refused: 'not-tail' | 'invalid-json' | undefined;
+    try {
+      before = await this.app.vault.read(this.file);
+      const preflight = decideSettingsWrite(before, patch);
+      if (preflight.action === 'refuse') {
+        this.handleExternalContent(before);
+        this.acceptSettingsContent(before, revision);
+        this.restoreSettingsViewState();
+        this.reportTargetedWriteRefused(preflight.reason);
+        return false;
+      }
+      if (preflight.action === 'noop') {
+        this.handleExternalContent(before);
+        this.acceptSettingsContent(before, revision);
+        return false;
+      }
+
+      // Recompute inside process: Sync may have changed cards or other keys
+      // since preflight. A cancelled callback aborts even a no-op disk write.
+      after = await this.app.vault.process(this.file, (current) => {
+        before = current;
+        const decision = decideSettingsWrite(current, patch);
+        if (decision.action !== 'write') {
+          if (decision.action === 'refuse') refused = decision.reason;
+          throw cancelled;
+        }
+        return decision.text;
+      });
+    } catch (e) {
+      if (e === cancelled) {
+        // The text seen inside vault.process may have changed after preflight.
+        // Attribute it before accepting it, or stale undo entries could survive.
+        this.handleExternalContent(before);
+        this.acceptSettingsContent(before, revision);
+        if (refused) this.reportTargetedWriteRefused(refused);
+      } else {
+        console.error('[kanban] targeted settings write failed', e);
+        await this.reconcileFailedBoardWrite(revision);
+        this.restoreSettingsViewState();
+        new Notice(t('Board setting was not saved. Check file access and try again.'));
+      }
+      return false;
+    }
+
+    this.handleExternalContent(before);
+    this.history = pushBoardHistoryEntry(this.history, {
+      before, after, label: t('Board settings changed'), at: Date.now(),
+    });
+    this.acceptSettingsContent(after, revision);
+    this.targetedWriteWarned.delete(this.file?.path ?? '');
+    await this.committed(before, after, t('Board settings changed'));
+    return true;
+  }
+
+  private acceptSettingsContent(text: string, revision: number) {
+    this.viewSet.forEach((view) => { view.data = text; });
+    this.history = noteBoardHistoryContent(this.history, text);
+    const parsed = this.getParsedBoard(text);
+    if (revision === this.stateRevision) {
+      this.setState(parsed, false);
+    } else if (this.state?.data?.settings !== parsed.data.settings) {
+      this.setState({
+        ...this.state,
+        data: { ...this.state.data, settings: parsed.data.settings },
+      }, false);
+    }
+    this.restoreSettingsViewState();
+  }
+
+  private restoreSettingsViewState() {
+    this.viewSet.forEach((view) => {
+      // list-collapse may have been optimistically changed by the lane button.
+      if (view.viewSettings) view.viewSettings['list-collapse'] = this.state.data.settings['list-collapse'] || [];
+    });
+  }
+
+  /** W2-A: следующее состояние настроек после патча (ключ `undefined` = удалить). */
+  private applySettingsPatchToState(patch: Record<string, unknown>): KanbanSettings {
+    const current = { ...((this.state?.data?.settings ?? {}) as Record<string, unknown>) };
+
+    Object.keys(patch).forEach((key) => {
+      if (patch[key] === undefined) {
+        delete current[key];
+        return;
+      }
+      current[key] = patch[key];
+    });
+
+    return current as KanbanSettings;
+  }
+
+  /**
+   * W2-A: изменились только настройки доски (карточки/лейны/архив/frontmatter
+   * остались теми же объектами — `immutability-helper` сохраняет ссылки).
+   * Только для такого изменения имеет смысл точечная запись блока.
+   */
+  private isSettingsOnlyChange(previous: Board, next: Board): boolean {
+    if (!previous || !next || previous === next) return false;
+    if (!previous.data?.settings || !next.data?.settings) return false;
+    if (previous.data.settings === next.data.settings) return false;
+
+    return (
+      previous.children === next.children &&
+      previous.data.archive === next.data.archive &&
+      previous.data.frontmatter === next.data.frontmatter
+    );
+  }
+
+  /**
+   * W2-A (D44): отказ от точечной записи — одно уведомление и один `console.warn`
+   * на файл, чтобы повторные попытки не спамили. Файл не трогаем.
+   */
+  private reportTargetedWriteRefused(reason: 'not-tail' | 'invalid-json') {
+    const path = this.file?.path ?? '';
+
+    if (!this.targetedWriteWarned.has(path)) {
+      this.targetedWriteWarned.add(path);
+      console.warn(
+        `[kanban] targeted settings write refused (${reason}) for ${path}: there is text after the %% kanban:settings block`
+      );
+    }
+
+    new Notice(reason === 'invalid-json'
+      ? t('Board setting was not saved: the settings JSON is invalid. Repair the JSON and try again.')
+      : t('This board cannot be saved in place: there is text after the %% kanban:settings block. Setting not saved — move that text above the block.'));
   }
 
   /** B6.6: есть ли что отменять. */
@@ -171,55 +534,95 @@ export class StateManager {
 
   /** B6.6: откат последнего изменения доски. */
   async undoBoardChange(): Promise<boolean> {
-    const step = undoBoardHistory(this.history);
+    if (!this.acceptingRequests) return false;
+    return this.enqueueWrite(async () => {
+      const step = undoBoardHistory(this.history);
+      if (!step.entry) return false;
 
-    if (!step.entry) return false;
-
-    this.history = step.state;
-    await this.applyHistoryContent(step.entry.before);
-
-    return true;
+      return this.applyHistoryContent(step.entry.before, step.state, this.stateRevision);
+    });
   }
 
   /** B6.6: повтор отменённого изменения доски. */
   async redoBoardChange(): Promise<boolean> {
-    const step = redoBoardHistory(this.history);
+    if (!this.acceptingRequests) return false;
+    return this.enqueueWrite(async () => {
+      const step = redoBoardHistory(this.history);
+      if (!step.entry) return false;
 
-    if (!step.entry) return false;
-
-    this.history = step.state;
-    await this.applyHistoryContent(step.entry.after);
-
-    return true;
+      return this.applyHistoryContent(step.entry.after, step.state, this.stateRevision);
+    });
   }
 
   /**
-   * B6.6: пишет содержимое снимка обратно тем же путём, что и обычное
-   * сохранение (requestSaveToDisk), и пересобирает состояние доски.
+   * B6.6: applies an undo/redo snapshot to the latest document in the shared
+   * writer queue. History advances only after the process transaction commits.
    */
-  private async applyHistoryContent(content: string) {
-    const view = this.getAView();
-
-    if (!view) return;
-
-    this.history = noteBoardHistoryContent(this.history, content);
-
+  private async applyHistoryContent(
+    content: string,
+    nextHistory: BoardHistoryState,
+    revision: number
+  ): Promise<boolean> {
+    let before: string | undefined;
+    let after: string | undefined;
+    let externalChange = false;
+    let conflictReason: string | undefined;
+    let noChange = false;
+    const abort = new Error('History change was not applied');
     try {
-      this.state = this.getParsedBoard(content);
-      this.compileSettings();
+      after = await this.app.vault.process(this.file, (current) => {
+        before = current;
+        if (detectExternalBoardChange(this.history, current)) {
+          externalChange = true;
+          throw abort;
+        }
 
-      this.viewSet.forEach((v) => {
-        v.data = content;
+        const decision = this.applyBoardChange(
+          current,
+          this.getParsedBoard(current),
+          this.getParsedBoard(content)
+        );
+        if (decision.ok === false) {
+          conflictReason = decision.reason;
+          throw abort;
+        }
+        if (!decision.changed || decision.text === current) {
+          noChange = true;
+          throw abort;
+        }
+
+        return decision.text;
       });
-
-      view.requestSaveToDisk(content);
-
-      this.viewSet.forEach((v) => v.initHeaderButtons());
-      this.stateReceivers.forEach((receiver) => receiver(this.state));
     } catch (e) {
-      console.error(e);
-      this.setError(e);
+      if (e !== abort) console.error('[kanban] history board write failed', e);
+      if (externalChange && before !== undefined) {
+        this.handleExternalContent(before);
+      }
+      await this.reconcileFailedBoardWrite(revision);
+      if (conflictReason) {
+        new Notice('Board history change was not saved because it conflicts with an external edit.');
+      } else if (!externalChange && !noChange && e !== abort) {
+        new Notice('Board history change was not saved. Check file access and try again.');
+      }
+      return false;
     }
+
+    if (typeof before !== 'string' || typeof after !== 'string') {
+      await this.reconcileFailedBoardWrite(revision);
+      new Notice('Board history change was not saved. Check file access and try again.');
+      return false;
+    }
+
+    if (before === after) {
+      this.acceptCommittedContent(after, revision);
+      return false;
+    }
+
+    this.history = { ...nextHistory, knownContent: after };
+    this.acceptCommittedContent(after, revision);
+    this.viewSet.forEach((view) => view.initHeaderButtons());
+    await this.committed(before, after, 'Отмена/повтор изменения');
+    return true;
   }
 
   /**
@@ -262,10 +665,25 @@ export class StateManager {
     shouldSave: boolean = true,
     historyLabel?: string
   ) {
+    if (shouldSave && !this.acceptingRequests) {
+      new Notice('Плагин выгружен; изменение не сохранено. Откройте команду заново.');
+      return;
+    }
     try {
+      const previousState = this.state;
       const oldSettings = this.state?.data.settings;
       const newState = typeof state === 'function' ? state(this.state) : state;
       const newSettings = newState?.data.settings;
+      const settingsOnlyChange =
+        shouldSave && this.isSettingsOnlyChange(previousState, newState);
+
+      if (settingsOnlyChange && this.isTargetedSettingsWriteEnabled()) {
+        void this.updateViewSettings(buildSettingsPatch(
+          oldSettings as unknown as Record<string, unknown>,
+          newSettings as unknown as Record<string, unknown>
+        ));
+        return;
+      }
 
       if (oldSettings && newSettings && shouldRefreshBoard(oldSettings, newSettings)) {
         this.state = update(this.state, {
@@ -287,11 +705,15 @@ export class StateManager {
         view.validatePreviewCache(newState);
       });
 
+      let revision = this.stateRevision;
       if (shouldSave) {
-        if (historyLabel) {
-          this.pendingHistoryLabel = historyLabel;
-        }
-        this.saveToDisk();
+        revision = ++this.stateRevision;
+        void this.saveToDisk(
+          previousState,
+          this.state,
+          historyLabel || 'Изменение доски',
+          revision
+        ).catch((e) => console.error('[kanban] unexpected queued board write failure', e));
       }
 
       this.stateReceivers.forEach((receiver) => receiver(this.state));
@@ -345,6 +767,9 @@ export class StateManager {
         this.settingsNotifiers.set(key, [receiver]);
       }
 
+      // The hook can retain its prior value when the manager changes.
+      receiver();
+
       return () => {
         // K02: cleanup безопасен и повторно, и после удаления ключа.
         const notifiers = this.settingsNotifiers.get(key);
@@ -393,6 +818,9 @@ export class StateManager {
       'move-dates': this.getSettingRaw('move-dates', suppliedSettings),
       'move-tags': this.getSettingRaw('move-tags', suppliedSettings),
       'move-task-metadata': this.getSettingRaw('move-task-metadata', suppliedSettings),
+      'board-workflow-ui': (suppliedSettings
+        ? suppliedSettings['board-workflow-ui'] ?? this.getGlobalSetting('board-workflow-ui')
+        : this.getSettingRaw('board-workflow-ui')) === true,
       'metadata-keys': metadataKeys,
       'archive-date-separator': this.getSettingRaw('archive-date-separator') || '',
       'archive-date-format': archiveDateFormat,
@@ -451,8 +879,6 @@ export class StateManager {
   };
 
   getParsedBoard(data: string) {
-    const trimmedContent = data.trim();
-
     let board: Board = {
       ...BoardTemplate,
       id: this.file.path,
@@ -467,8 +893,8 @@ export class StateManager {
     };
 
     try {
-      if (trimmedContent) {
-        board = this.parser.mdToBoard(trimmedContent);
+      if (data.trim()) {
+        board = this.parser.mdToBoard(data);
       }
     } catch (e) {
       console.error(e);
@@ -504,7 +930,8 @@ export class StateManager {
 
   async reparseBoardFromMd() {
     try {
-      this.setState(this.getParsedBoard(this.getAView().data), false);
+      const data = this.getAView()?.data ?? await this.app.vault.cachedRead(this.file);
+      this.setState(this.getParsedBoard(data), false);
     } catch (e) {
       console.error(e);
       this.setError(e);
@@ -572,7 +999,9 @@ export class StateManager {
   }
 
   getNewItem(content: string, checkChar: string, forceEdit?: boolean) {
-    return this.parser.newItem(content, checkChar, forceEdit);
+    const text = withCreationDate(content, this.getSetting('card-creation-date') === 'on',
+      () => moment().format(this.getSetting('card-creation-date-format') || '➕ YYYY-MM-DD'));
+    return this.parser.newItem(text, checkChar, forceEdit);
   }
 
   updateItemContent(item: Item, content: string) {

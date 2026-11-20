@@ -1,17 +1,19 @@
 import update from 'immutability-helper';
-import { Menu } from 'obsidian';
+import { Menu, moment } from 'obsidian';
 import { memo } from 'preact/compat';
 import { Dispatch, StateUpdater, useCallback, useContext, useEffect, useState } from 'preact/hooks';
 import { useNestedEntityPath } from 'src/dnd/components/Droppable';
 import { t } from 'src/lang/helpers';
 import { parseLaneTitle } from 'src/parsers/helpers/parser';
+import { collectCancelledSymbols, collectDoneSymbols, getCheckCharKind } from 'src/helpers/taskStatus';
 
 import { getDropAction } from '../Editor/helpers';
 import { GripIcon } from '../Icon/GripIcon';
 import { Icon } from '../Icon/Icon';
-import { KanbanContext } from '../context';
+import { CardFilterContext, KanbanContext } from '../context';
 import { c } from '../helpers';
 import { EditState, EditingState, Lane, isEditing } from '../types';
+import { countOverdueCards, formatOverdueLabel, getCardDueDateISO, isActiveCard } from './laneVisibility';
 import { ConfirmAction, useSettingsMenu } from './LaneMenu';
 import { LaneSettings } from './LaneSettings';
 import { LaneLimitCounter, LaneTitle } from './LaneTitle';
@@ -116,7 +118,35 @@ export const LaneHeader = memo(function LaneHeader({
   const [editState, setEditState] = useState<EditState>(EditingState.cancel);
   const lanePath = useNestedEntityPath(laneIndex);
 
-  const { boardModifiers } = useContext(KanbanContext);
+  const context = useContext(KanbanContext);
+  const { boardModifiers, stateManager } = context;
+  const cardFilter = useContext(CardFilterContext);
+  const workflowUi = !!(context as typeof context & { workflowUi?: boolean })?.workflowUi;
+
+  // W2: «просрочено N» в шапке лейна. Только отображение — ни одна карточка
+  // и ни один байт доски от этого не меняется (D31, D41).
+  const overdueEnabled = stateManager.useSetting('lane-overdue-counter');
+  const overdueThreshold = stateManager.useSetting('lane-overdue-threshold-days') ?? 0;
+  const taskSettings = (stateManager.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings?.statusSettings ?? null;
+  const done = collectDoneSymbols(taskSettings);
+  const cancelled = collectCancelledSymbols(taskSettings);
+  const overdueCards = overdueEnabled ? lane.children.map((item) => ({
+    checked: item.data.checked, checkChar: item.data.checkChar,
+    completed: getCheckCharKind(item.data.checkChar, done, cancelled) !== 'open',
+    dateISO: getCardDueDateISO(item.data.titleRaw, item.data.metadata.date?.format('YYYY-MM-DD')),
+  })) : [];
+  const overdueCount = overdueEnabled
+    ? countOverdueCards(
+        overdueCards,
+        moment().format('YYYY-MM-DD'),
+        overdueThreshold
+      )
+    : 0;
+  const workflowMatches =
+    workflowUi && !stateManager.getSetting('hide-card-count') && cardFilter?.isActive
+    ? lane.children.reduce((count, item) => count + Number(cardFilter.matches(item)), 0)
+    : null;
+
   const { settingsMenu, confirmAction, setConfirmAction } = useSettingsMenu({
     setEditState,
     path: lanePath,
@@ -157,7 +187,7 @@ export const LaneHeader = memo(function LaneHeader({
       <div
         // eslint-disable-next-line react/no-unknown-property
         onDblClick={onDoubleClick}
-        className={c('lane-header-wrapper')}
+        className={`${c('lane-header-wrapper')}${overdueEnabled ? ` ${c('lane-header-has-overdue')}` : ''}`}
       >
         <div className={c('lane-grip')} ref={bindHandle}>
           <GripIcon />
@@ -195,6 +225,15 @@ export const LaneHeader = memo(function LaneHeader({
           maxItems={lane.data.maxItems}
         />
 
+        {overdueEnabled && (
+          <span className="kanban-w2-overdue" data-empty={overdueCount === 0 ? 'true' : undefined}>
+            {formatOverdueLabel(overdueCount, t('overdue {count}'))}
+            {' · ' + t('due dates {dated}/{total}')
+              .replace('{dated}', String(overdueCards.filter(card => isActiveCard(card) && card.dateISO).length))
+              .replace('{total}', String(overdueCards.filter(isActiveCard).length))}
+          </span>
+        )}
+
         <LaneButtons
           editState={editState}
           setEditState={setEditState}
@@ -202,6 +241,27 @@ export const LaneHeader = memo(function LaneHeader({
           settingsMenu={settingsMenu}
         />
       </div>
+
+      {workflowUi && (workflowMatches !== null || lane.data.shouldMarkItemsComplete) && (
+        <div className={c('lane-workflow-status')}>
+          {workflowMatches !== null && (
+            <span
+              className={c('lane-workflow-match-count')}
+              data-workflow-match-count={workflowMatches}
+              data-workflow-total-count={lane.children.length}
+            >
+              {t('Matches: {matches} · total: {total}')
+                .replace('{matches}', String(workflowMatches))
+                .replace('{total}', String(lane.children.length))}
+            </span>
+          )}
+          {lane.data.shouldMarkItemsComplete && (
+            <span className={c('lane-workflow-completion-rule')} data-workflow-lane-completion="true">
+              {t('Dragging a card here can complete its task')}
+            </span>
+          )}
+        </div>
+      )}
 
       <LaneSettings editState={editState} lane={lane} lanePath={lanePath} />
 

@@ -7,12 +7,13 @@ import {
 } from '@tanstack/react-table';
 import classcat from 'classcat';
 import update from 'immutability-helper';
-import { useEffect, useMemo, useRef } from 'preact/compat';
+import { useContext, useEffect, useMemo, useRef } from 'preact/compat';
 import { IntersectionObserverHandler } from 'src/dnd/managers/ScrollManager';
 
 import { StateManager } from '../../StateManager';
+import { filterCardRowsForReveal } from '../../helpers/cardReveal';
 import { Icon } from '../Icon/Icon';
-import { IntersectionObserverContext } from '../context';
+import { CardFilterContext, IntersectionObserverContext } from '../context';
 import { c } from '../helpers';
 import { Board } from '../types';
 import { fuzzyAnyFilter, useTableColumns } from './helpers';
@@ -93,11 +94,23 @@ export function TableView({
 }) {
   const { bindObserver, context } = useIntersectionObserver();
   const { data, columns, state, setSorting } = useTableColumns(boardData, stateManager);
+  const cardFilter = useContext(CardFilterContext);
+  const visibleData = useMemo(
+    () => filterCardRowsForReveal(
+      data,
+      !!cardFilter?.isActive,
+      cardFilter?.matches || (() => true),
+      cardFilter?.revealedItemId || null
+    ),
+    [cardFilter, data]
+  );
   const table = useReactTable({
-    data,
+    data: visibleData,
     columns,
     state,
-    globalFilterFn: fuzzyAnyFilter,
+    globalFilterFn: (row, columnId, search, addMeta) =>
+      row.original.item.id === cardFilter?.revealedItemId ||
+      fuzzyAnyFilter(row, columnId, search, addMeta),
     getColumnCanGlobalFilter: () => true,
     enableColumnResizing: true,
     columnResizeMode: 'onChange',

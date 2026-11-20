@@ -5,6 +5,7 @@ import { anyToString } from 'src/components/Item/MetadataTable';
 import { Board, FileMetadata, Item } from 'src/components/types';
 import { defaultSort } from 'src/helpers/util';
 import { t } from 'src/lang/helpers';
+import type { BoardChangeResult } from './sourceDocument';
 
 export const frontmatterKey = 'kanban-plugin';
 
@@ -16,6 +17,7 @@ export interface BaseFormat {
   newItem(content: string, checkChar: string, forceEdit?: boolean): Item;
   updateItemContent(item: Item, content: string): Item;
   boardToMd(board: Board): string;
+  applyBoardChange(currentMarkdown: string, baseBoard: Board, desiredBoard: Board): BoardChangeResult;
   mdToBoard(md: string): Board;
   reparseBoard(): Board;
 }
@@ -252,6 +254,7 @@ export function shouldRefreshBoard(oldSettings: KanbanSettings, newSettings: Kan
     'move-tags',
     'inline-metadata-position',
     'move-task-metadata',
+    'board-workflow-ui',
     'hide-card-count',
     'tag-colors',
     'date-colors',

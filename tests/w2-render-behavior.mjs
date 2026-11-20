@@ -1,0 +1,345 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { loadComponents, fixture, card, lane, nodes, expand } from './w2-render-harness.mjs';
+import { isOverdue } from './.build/laneVisibility.js';
+import { describeSubtasks, toggleSubtaskLine } from './.build/subtasks.js';
+
+const components = await loadComponents();
+
+test('board style class is limited to the selected non-classic variant', () => {
+  const rootClass = (style) => {
+    const settings = style === undefined ? {} : { 'board-style': style };
+    const root = nodes(components.Kanban(fixture(settings)), node =>
+      node.props?.className?.split(/\s+/).includes('kanban-plugin'))[0];
+    return root.props.className;
+  };
+
+  assert.equal(rootClass(undefined), 'kanban-plugin');
+  assert.equal(rootClass('classic'), 'kanban-plugin');
+  assert.equal(rootClass('legacy-style'), 'kanban-plugin');
+  for (const style of ['refined', 'lines', 'panels']) {
+    assert.equal(rootClass(style), `kanban-plugin kanban-plugin--board-style-${style}`);
+  }
+});
+
+test('grouped cards retain the original board indices used by editing, menus and dragging', () => {
+  fixture({'swimlane-group-by':'tag'});
+  const items = [card('a','#one'),card('b','#two'),card('c','#one')];
+  const tree=components.DraggableLane({lane:lane('Work',items),laneIndex:0,collapseDir:'horizontal'});
+  const rendered=nodes(tree,n=>n.type===components.Items).flatMap(group=>
+    nodes(components.Items(group.props),n=>n.type===components.DraggableItem));
+  assert.equal(rendered.length,3);
+  for (const node of rendered) assert.equal(node.props.itemIndex,items.indexOf(node.props.item),node.props.item.id);
+});
+
+test('transient swimlane prop overrides the configured lane grouping', () => {
+  fixture({'swimlane-group-by':'tag'});
+  const tree=components.DraggableLane({
+    lane:lane('Work',[card('high','Important #p1'),card('plain','No priority')]),
+    laneIndex:0,
+    collapseDir:'horizontal',
+    swimlaneMode:'priority',
+  });
+  const headers=nodes(tree,n=>n.props?.className==='kanban-w2-swimlane-header').map(n=>n.props.children);
+  assert.deepEqual(headers,['P1 · high','No priority']);
+});
+
+test('pinned lanes stay visible in focus mode even when completed', () => {
+  const f=fixture({'focus-mode':'hide','focus-mode-manual-list':['Done']});
+  const done=card('done');done.data.checked=true;done.data.checkChar='x';
+  f.state.children=[lane('Done',[done]),lane('Empty')];
+  const rendered=components.Kanban(f);
+  const lanes=nodes(rendered,n=>n.type===components.Lanes)[0];
+  assert.ok(lanes.props.focusVisibility.visible.includes('Done'));
+  assert.ok(lanes.props.focusVisibility.hidden.includes('Empty'));
+});
+
+test('Tasks in-progress cards remain active in focus mode', () => {
+  const f=fixture({'focus-mode':'hide'});
+  const ongoing=card('ongoing');ongoing.data.checked=true;ongoing.data.checkChar='/';
+  f.state.children=[lane('Doing',[ongoing])];
+  const lanes=nodes(components.Kanban(f),n=>n.type===components.Lanes)[0];
+  assert.deepEqual(lanes.props.focusVisibility.hidden,[]);
+});
+
+test('overdue counter reads Tasks due date from raw card text', () => {
+  fixture({'lane-overdue-counter':true});
+  const item=card('due','Card 📅 2026-11-10'); item.data.title='Card';
+  const result=components.LaneHeader({lane:lane('Work',[item]),laneIndex:0});
+  const counter=nodes(result,n=>n.props?.className==='kanban-w2-overdue')[0];
+  assert.ok(counter,'a dated overdue task must have a counter');
+  assert.match(String(counter.props.children),/1/);
+});
+
+test('invalid calendar dates never count as overdue', () => {
+  assert.equal(isOverdue('2026-02-31','2026-11-17'),false);
+  assert.equal(isOverdue('2026-13-01','2027-01-01'),false);
+});
+
+test('priority and subtask badges use raw text when metadata has been moved out of title', () => {
+  fixture({'card-color-by-priority':true,'subtask-display':{indicator:true}});
+  const item=card('priority','Card ⏫\n  - [ ] child');item.data.title='Card';
+  const result=expand(components.DraggableItem({item,itemIndex:0,isStatic:true}));
+  const json=JSON.stringify(result);
+  assert.match(json,/kanban-w2-priority-p1/);
+  assert.match(json,/0\/1/);
+  assert.match(json,/P1/,'priority must also have a text label');
+});
+
+test('card-checkbox mode reaches the parent card control independently', () => {
+  fixture({'subtask-display':{cardCheckbox:true}});
+  const item=card('card');
+  const rendered=expand(components.DraggableItem({item,itemIndex:0,isStatic:true}));
+  const find=(node)=>Array.isArray(node)?node.flatMap(find):node&&typeof node==='object'
+    ?[...(node.type==='ItemCheckbox'?[node]:[]),...find(node.children)]:[];
+  const checkbox=find(rendered)[0];
+  assert.ok(checkbox,'the card checkbox control must be rendered');
+  assert.equal(checkbox.props.forceShowCheckbox,true);
+});
+
+test('the real parent checkbox preserves its block link when Tasks returns replacement text', () => {
+  fixture();
+  const item=card('identity', 'Original');
+  item.data.blockId='keep-block-link';
+  let replacement;
+  let creationFactoryCalls=0;
+  globalThis.__w2ToggleTask=()=>[['Original ✅ 2026-11-18'],['x'],0];
+  try {
+    const tree=components.ItemCheckbox({item,path:[0,0],shouldMarkItemsComplete:false,
+      stateManager:{file:{path:'synthetic.md'},useSetting:()=>true,
+        parser:{newItem:(text,checkChar)=>({...card('new-id',text),data:{titleRaw:text,checkChar}})},
+        getNewItem:()=>{creationFactoryCalls++;throw Error('An existing card must not be stamped as new');}},
+      boardModifiers:{replaceItem:(_path,items)=>{replacement=items[0];}}});
+    nodes(tree,node=>node.type==='input')[0].props.onChange();
+    assert.equal(replacement.id,item.id);
+    assert.equal(replacement.data.blockId,'keep-block-link');
+    assert.equal(replacement.data.checkChar,'x');
+    assert.equal(creationFactoryCalls,0);
+  } finally { delete globalThis.__w2ToggleTask; }
+});
+
+test('bulk card selection is off by default and the card checkbox selects only its own ID', () => {
+  const f=fixture();
+  const item=card('selected');
+  f.state.children=[lane('Work',[item])];
+  const tree=components.Kanban(f);
+  const selectionProvider=nodes(tree,n=>n.type==='BulkCardSelectionContextProvider')[0];
+  assert.equal(selectionProvider.props.value.active,false);
+  assert.equal(selectionProvider.props.value.selectedIds.size,0);
+
+  const toggled=[];
+  globalThis.__w2Contexts.BulkCardSelectionContext={
+    active:true,
+    selectedIds:new Set(['selected']),
+    toggle:id=>toggled.push(id),
+  };
+  const control=components.BulkCardSelectionControl({item});
+  const checkbox=nodes(control,n=>n.type==='input')[0];
+  assert.equal(checkbox.props.checked,true);
+  checkbox.props.onChange({stopPropagation(){}});
+  assert.deepEqual(toggled,['selected']);
+});
+
+test('table card cells expose the same bulk selection checkbox and stable item ID', () => {
+  const f=fixture();
+  const item=card('table-card');
+  globalThis.__w2Contexts.BulkCardSelectionContext={
+    active:true,
+    selectedIds:new Set(['table-card']),
+    toggle:()=>{},
+  };
+  const tree=expand(components.ItemCell({item,lane:lane('Work',[item]),path:[0,0]}));
+  const find=(node)=>Array.isArray(node)?node.flatMap(find):node&&typeof node==='object'
+    ?[...(node.type==='input'?[node]:[]),...find(node.children)]:[];
+  const checkbox=find(tree)[0];
+  const cardWrapper=(node)=>Array.isArray(node)?node.some(cardWrapper):node&&typeof node==='object'
+    ?node.props?.['data-item-id']==='table-card'||cardWrapper(node.children):false;
+  assert.ok(checkbox);
+  assert.equal(checkbox.props.checked,true);
+  assert.equal(cardWrapper(tree),true);
+});
+
+test('bulk actions receive the explicit selection including hidden IDs', async () => {
+  const f=fixture();
+  f.state.children=[lane('Work',[card('visible')])];
+  f.view.file={path:'synthetic.md'};
+  let call;
+  f.view.plugin.runtime={bulk:async(file,ids,action)=>{call={file,ids,action};return false;}};
+  globalThis.__w2UseStateOverrides=Array(11).fill(undefined).concat(true,new Set(['visible','hidden']));
+
+  const tree=components.Kanban(f);
+  const bar=nodes(tree,n=>n.type===components.BulkCardSelectionBar)[0];
+  bar.props.onAction({kind:'archive'});
+  await Promise.resolve();
+
+  assert.equal(call.file,f.view.file);
+  assert.deepEqual(call.ids,['visible','hidden'],'filters never expand or prune the explicit selection');
+  assert.deepEqual(call.action,{kind:'archive'});
+});
+
+test('bulk selection toolbar routes move/archive and clears only on request', () => {
+  fixture();
+  globalThis.__w2UseStateOverrides=['lane-2'];
+  const lanes=[lane('lane-1'),lane('lane-2')];
+  const actions=[];
+  let cleared=0;
+  let mode;
+  const tree=components.BulkCardSelectionBar({
+    active:true,
+    selectedCount:2,
+    hiddenSelectedCount:1,
+    lanes,
+    busy:false,
+    onModeChange:value=>mode=value,
+    onClear:()=>cleared++,
+    onAction:action=>actions.push(action),
+  });
+  const buttons=nodes(tree,n=>n.type==='button');
+  const laneSelect=nodes(tree,n=>n.type==='select')[0];
+  assert.match(JSON.stringify(tree),/Hidden selected/);
+  laneSelect.props.onChange({target:{value:'lane-2'}});
+  assert.equal(globalThis.__w2StateUpdates.at(-1),'lane-2');
+  buttons.find(button=>button.props.children==='Move selected').props.onClick();
+  buttons.find(button=>button.props.children==='Archive selected').props.onClick();
+  buttons.find(button=>button.props.children==='Clear selection').props.onClick();
+  buttons.find(button=>button.props.children==='Exit selection mode').props.onClick();
+  assert.deepEqual(actions,[{kind:'move',laneId:'lane-2'},{kind:'archive'}]);
+  assert.equal(cleared,1);
+  assert.equal(mode,false);
+});
+
+test('bulk selection counts hidden and missing IDs without pruning them', () => {
+  const selected=new Set(['visible','filtered','missing']);
+  const visible=new Set(['visible']);
+  assert.equal(components.countHiddenSelectedCardIds(selected,visible),2);
+  assert.deepEqual([...selected],['visible','filtered','missing']);
+});
+
+test('focus and swimlane toolbar starts from settings and changes only view memory', () => {
+  const f=fixture({'focus-mode':'hide','swimlane-group-by':'tag'});
+  let boardWrites=0, layoutWrites=0;
+  f.stateManager.setState=()=>{boardWrites++;};
+  f.view.setViewState=()=>{layoutWrites++;};
+
+  const tree=components.Kanban(f);
+  const bar=nodes(tree,n=>n.type===components.BoardViewModeBar)[0];
+  assert.ok(bar,'view mode controls must be available on a board view');
+  assert.equal(bar.props.focusMode,'hide');
+  assert.equal(bar.props.swimlaneMode,'tag');
+
+  bar.props.onFocusModeChange('collapse');
+  bar.props.onSwimlaneModeChange('priority');
+  assert.deepEqual(globalThis.__w2StateUpdates.slice(-4),['collapse',[],false,'priority']);
+  assert.equal(boardWrites,0);
+  assert.equal(layoutWrites,0);
+  assert.equal(f.stateManager.useSetting('focus-mode'),'hide');
+  assert.equal(f.stateManager.useSetting('swimlane-group-by'),'tag');
+
+  const lanes=nodes(tree,n=>n.type===components.Lanes)[0];
+  assert.equal(lanes.props.swimlaneMode,'tag');
+});
+
+test('named views filter active cards in memory and clear without deleting their definitions', () => {
+  const definition = {id:'urgent-open',name:'Urgent open',conditions:{tag:'urgent',status:'open'}};
+  const f=fixture({'kanban-saved-views':[definition]});
+  const urgent=card('urgent','#urgent');urgent.data.metadata.tags=['#urgent'];
+  const other=card('other','#later');other.data.metadata.tags=['#later'];
+  f.state.children=[lane('Work',[urgent,other])];
+  f.state.data.archive=[card('archived','#urgent')];
+  globalThis.__w2UseStateOverrides=Array(8).fill(undefined).concat('urgent-open');
+  let boardWrites=0, layoutWrites=0;
+  f.stateManager.setState=()=>{boardWrites++;};
+  f.view.setViewState=()=>{layoutWrites++;};
+
+  const tree=components.Kanban(f);
+  const context=nodes(tree,n=>n.type==='CardFilterContextProvider')[0].props.value;
+  assert.equal(context.activeNamedViewId,'urgent-open');
+  assert.equal(context.totalCards,2,'archived cards are excluded from counts');
+  assert.equal(context.visibleCards,1);
+  assert.equal(context.matches(urgent),true);
+  assert.equal(context.matches(other),false);
+  globalThis.__w2Contexts.CardFilterContext=context;
+  const list=components.Items({items:[urgent,other],shouldMarkItemsComplete:false});
+  assert.equal(nodes(list,n=>n.type===components.DraggableItem).length,1,
+    'board and list cards consume the shared named-view predicate');
+
+  context.setActiveNamedViewId(null);
+  assert.equal(globalThis.__w2StateUpdates.at(-1),null);
+  assert.equal(context.namedViews.length,1,'reset leaves the saved definition in place');
+  assert.equal(boardWrites,0);
+  assert.equal(layoutWrites,0);
+});
+
+test('a newly opened board starts with all named views inactive', () => {
+  const f=fixture({'kanban-saved-views':[{id:'work',name:'Work',conditions:{status:'open'}}]});
+  const item=card('item');
+  f.state.children=[lane('Work',[item])];
+  const context=nodes(components.Kanban(f),n=>n.type==='CardFilterContextProvider')[0].props.value;
+
+  assert.equal(context.activeNamedViewId,null);
+  assert.equal(context.visibleCards,1);
+  assert.equal(context.matches(item),true);
+});
+
+test('an active invalid named view produces no matches instead of exposing all cards', () => {
+  const f=fixture({'kanban-saved-views':[{id:'broken',name:'Broken',conditions:{status:'later'}}]});
+  const item=card('item');
+  f.state.children=[lane('Work',[item])];
+  globalThis.__w2UseStateOverrides=Array(8).fill(undefined).concat('broken');
+
+  const context=nodes(components.Kanban(f),n=>n.type==='CardFilterContextProvider')[0].props.value;
+  assert.equal(context.activeNamedView?.valid,false);
+  assert.equal(context.matches(item),false);
+  assert.equal(context.visibleCards,0);
+});
+
+test('block reveal temporarily expands a hidden lane and bypasses search/filter for its target only', () => {
+  const f=fixture({'focus-mode':'hide'});
+  const target=card('target');target.data.blockId='target-block';target.data.checked=true;target.data.checkChar='x';
+  const other=card('other');
+  f.state.children=[lane('Done',[target,other])];
+  const reveal={blockId:'target-block',itemId:'target',laneId:'Done'};
+  globalThis.__w2UseStateOverrides=Array(10).fill(undefined).concat(reveal);
+
+  const tree=components.Kanban(f);
+  const context=nodes(tree,n=>n.type==='CardFilterContextProvider')[0].props.value;
+  const lanes=nodes(tree,n=>n.type===components.Lanes)[0];
+  assert.equal(context.revealedItemId,'target');
+  assert.equal(context.filter.preset,'none','reveal leaves the existing filter untouched');
+  assert.deepEqual(lanes.props.focusVisibility.hidden,[],'the target lane is visible during reveal');
+  assert.equal(lanes.props.revealedItemId,'target');
+
+  globalThis.__w2Contexts.CardFilterContext={...context,isActive:true,matches:()=>false};
+  globalThis.__w2Contexts.SearchContext={query:'absent',items:new Set(),lanes:new Set()};
+  const listed=components.Items({items:[target,other],shouldMarkItemsComplete:false});
+  const visibleItems=nodes(listed,n=>n.type===components.DraggableItem).map(node=>node.props.item.id);
+  assert.deepEqual(visibleItems,['target']);
+
+  const laneNodes=components.Lanes(lanes.props);
+  const laneNode=nodes(laneNodes,n=>n.type===components.DraggableLane)[0];
+  assert.equal(laneNode.props.isCollapsed,false,'the revealed lane bypasses focus, search and saved collapse');
+});
+
+test('English board controls and group labels do not contain hardcoded Russian text', () => {
+  const f=fixture({'focus-mode':'hide','swimlane-group-by':'priority'});
+  f.state.children=[lane('Work',[card('a')]),lane('Empty')];
+  const texts=JSON.stringify(expand(components.Kanban(f)));
+  assert.doesNotMatch(texts,/[А-Яа-яЁё]/);
+});
+
+test('checkbox examples inside fenced code do not count as subtasks', () => {
+  const source='Card\n```md\n- [ ] example\n```\n- [ ] actual';
+  const summary=describeSubtasks(source);
+  assert.equal(summary.indicator,'0/1');
+  assert.equal(toggleSubtaskLine(source,0,'x'),'Card\n```md\n- [ ] example\n```\n- [x] actual');
+});
+
+test('subtask progress respects Tasks in-progress and custom done statuses', () => {
+  const f=fixture({'subtask-display':{indicator:true}});
+  f.stateManager.app.plugins={plugins:{'obsidian-tasks-plugin':{settings:{statusSettings:{customStatuses:[
+    {symbol:'/',type:'IN_PROGRESS'},{symbol:'v',type:'DONE'},
+  ]}}}}};
+  const item=card('subtasks','Card\n- [/] Ongoing\n- [v] Done\n- [ ] Open');
+  const result=JSON.stringify(expand(components.DraggableItem({item,itemIndex:0,isStatic:true})));
+  assert.match(result,/1\/3/);
+});

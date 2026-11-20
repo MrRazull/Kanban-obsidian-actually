@@ -83,7 +83,10 @@ export function LaneTitle({ maxItems, editState, setEditState, title, onChange }
   const onEscape = useCallback(() => setEditState(EditingState.cancel), [setEditState]);
 
   return (
-    <div className={c('lane-title')}>
+    <div className={classcat([
+      c('lane-title'),
+      { [c('lane-title-editing')]: isEditing(editState) },
+    ])}>
       {isEditing(editState) ? (
         <MarkdownEditor
           editState={editState}

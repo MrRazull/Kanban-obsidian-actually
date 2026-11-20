@@ -1,0 +1,850 @@
+import classcat from 'classcat';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'preact/compat';
+
+import { collectCancelledSymbols, collectDoneSymbols, getCheckCharKind } from '../../helpers/taskStatus';
+import { t } from '../../lang/helpers';
+import { removeBlockId } from '../../parsers/helpers/parser';
+import { MarkdownRenderer } from '../MarkdownRenderer/MarkdownRenderer';
+import { KanbanContext } from '../context';
+import { DEFAULT_SUBTASK_DISPLAY, renderSubtaskMarkdown } from '../Item/subtasks';
+import type { Item } from '../types';
+import {
+  buildMeetingSummary,
+  formatWorkspaceDate,
+  getCardDateFields,
+  getCardRecurrence,
+  getCardSubtasks,
+  getCardTitleParts,
+  getTaskStatusLabel,
+} from './helpers';
+import type { BoardAgendaItem, BoardWorkspaceItem, BoardWorkspaceProps, BoardWorkspaceSource } from './types';
+
+interface SourceState {
+  item: Item;
+  loading: boolean;
+  result?: BoardWorkspaceSource;
+  failed?: boolean;
+}
+
+interface SourceRequest {
+  boardPath: string;
+  item: Item;
+  token: number;
+  promise: Promise<BoardWorkspaceSource | null>;
+}
+
+interface SourceStateSession {
+  boardPath: string;
+  entries: Map<string, SourceState>;
+}
+
+const text = (key: string) => t(key as never) || key;
+
+function titleLine(item: Item): string {
+  const title = removeBlockId(getCardTitleParts(item.data.title).title).trim();
+  return title || removeBlockId(item.data.titleRaw.split(/\r?\n/, 1)[0]).trim();
+}
+
+function itemTextParts(item: Item): { title: string; description: string } {
+  const parts = getCardTitleParts(item.data.title);
+  return {
+    title: titleLine(item),
+    description: renderSubtaskMarkdown(parts.description, DEFAULT_SUBTASK_DISPLAY).trim(),
+  };
+}
+
+function withCount(template: string, values: Record<string, number>): string {
+  return Object.entries(values).reduce(
+    (result, [key, value]) => result.replace(`{${key}}`, String(value)),
+    template
+  );
+}
+
+function describeStatus(status: BoardAgendaItem['status']): string {
+  if (status === 'discussed') return text('Discussed');
+  if (status === 'deferred') return deferredStatusLabel();
+  return text('Pending');
+}
+
+function deferredStatusLabel(): string {
+  return text('Deferred {count}').replace('{count}', '').trim();
+}
+
+function describeTaskStatus(status: 'open' | 'done' | 'cancelled'): string {
+  if (status === 'done') return text('Done');
+  if (status === 'cancelled') return text('Cancelled');
+  return text('Open');
+}
+
+function sourceLabels(): {
+  title: string;
+  sourceUnavailable: string;
+  pending: string;
+  discussed: string;
+  deferred: string;
+  decision: string;
+  nextStep: string;
+} {
+  return {
+    title: text('Meeting summary'),
+    sourceUnavailable: text('Source unavailable'),
+    pending: text('Pending'),
+    discussed: text('Discussed'),
+    deferred: deferredStatusLabel(),
+    decision: text('Decision'),
+    nextStep: text('Next step'),
+  };
+}
+
+export function BoardWorkspace({ workspace, items, getSource, onReturnToCard }: BoardWorkspaceProps) {
+  const { stateManager, view } = useContext(KanbanContext);
+  const [sourceStateSession, setSourceStateSession] = useState<SourceStateSession>(() => ({
+    boardPath: workspace.boardPath,
+    entries: new Map(),
+  }));
+  const sourceBoardPathRef = useRef(workspace.boardPath);
+  const sourceRequests = useRef(new Map<string, SourceRequest>());
+  const sourceRequestSequence = useRef(0);
+  sourceBoardPathRef.current = workspace.boardPath;
+  const paneRef = useRef<HTMLElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const summaryTextRef = useRef<HTMLTextAreaElement>(null);
+  const [summarySelectionMessage, setSummarySelectionMessage] = useState('');
+
+  const itemsById = useMemo(() => new Map(items.map((entry) => [entry.item.id, entry])), [items]);
+  const itemsByIdRef = useRef(itemsById);
+  itemsByIdRef.current = itemsById;
+  const sourceStates = sourceStateSession.boardPath === workspace.boardPath
+    ? sourceStateSession.entries
+    : new Map<string, SourceState>();
+  const setSourceStates = useCallback((update: (current: Map<string, SourceState>) => Map<string, SourceState>) => {
+    setSourceStateSession((current) => {
+      const boardPath = sourceBoardPathRef.current;
+      const entries = current.boardPath === boardPath ? current.entries : new Map<string, SourceState>();
+      const nextEntries = update(entries);
+      return current.boardPath === boardPath && nextEntries === entries
+        ? current
+        : { boardPath, entries: nextEntries };
+    });
+  }, []);
+  const activeEntry = workspace.activeItemId ? itemsById.get(workspace.activeItemId) : undefined;
+  const activeItem = activeEntry?.item;
+  const activeTitle = activeItem ? itemTextParts(activeItem) : null;
+  const topicId = workspace.topicItemId || workspace.agenda[0]?.itemId || null;
+  const topic = topicId ? workspace.agenda.find((entry) => entry.itemId === topicId) : undefined;
+  const topicEntry = topic ? itemsById.get(topic.itemId) : undefined;
+  const topicItem = topicEntry?.item;
+  const topicTitle = topicItem ? itemTextParts(topicItem) : null;
+  const activeSourceCandidate = workspace.activeItemId ? sourceStates.get(workspace.activeItemId) : undefined;
+  const activeSource = activeSourceCandidate?.item === activeItem ? activeSourceCandidate : undefined;
+  const topicTaskStatusSettings = (view.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings?.statusSettings;
+  const doneSymbols = collectDoneSymbols(topicTaskStatusSettings);
+  const cancelledSymbols = collectCancelledSymbols(topicTaskStatusSettings);
+  const dateFormat = stateManager.getSetting('date-format') as string;
+  const dateDisplayFormat = stateManager.getSetting('date-display-format') as string;
+  const workspaceTitle = workspace.view === 'details'
+    ? text('Board and details')
+    : workspace.view === 'discussion'
+      ? text('Discussion')
+      : text('Meeting summary');
+  const headingId = view.id + '-workspace-heading';
+  const cardTitleId = view.id + '-workspace-card-title';
+
+  useEffect(() => {
+    for (const [key, request] of sourceRequests.current) {
+      if (request.boardPath !== workspace.boardPath) sourceRequests.current.delete(key);
+    }
+    setSourceStateSession((current) => current.boardPath === workspace.boardPath
+      ? current
+      : { boardPath: workspace.boardPath, entries: new Map() });
+  }, [workspace.boardPath]);
+
+  useEffect(() => {
+    for (const [key, request] of sourceRequests.current) {
+      if (request.boardPath === workspace.boardPath && itemsById.get(request.item.id)?.item !== request.item) {
+        sourceRequests.current.delete(key);
+      }
+    }
+
+    setSourceStates((current) => {
+      let next: Map<string, SourceState> | null = null;
+      for (const [itemId, sourceState] of current) {
+        if (itemsById.get(itemId)?.item === sourceState.item) continue;
+        if (!next) next = new Map(current);
+        next.delete(itemId);
+      }
+      return next || current;
+    });
+  }, [itemsById, setSourceStates, workspace.boardPath]);
+
+  useEffect(() => {
+    workspace.agenda.forEach((entry) => {
+      const current = itemsById.get(entry.itemId);
+      if (!current) return;
+      workspace.updateAgendaSnapshot(entry.itemId, titleLine(current.item), current.laneTitle);
+    });
+  }, [itemsById, workspace.agenda, workspace.updateAgendaSnapshot]);
+
+  const loadSource = useCallback((itemId: string): Promise<BoardWorkspaceSource | null> => {
+    const boardPath = workspace.boardPath;
+    if (sourceBoardPathRef.current !== boardPath) return Promise.resolve(null);
+    const item = itemsById.get(itemId)?.item;
+    if (!item) return Promise.resolve(null);
+
+    const cached = sourceStates.get(itemId);
+    if (cached?.item === item && cached.result?.rawMarkdown != null) {
+      return Promise.resolve(cached.result);
+    }
+    const requestKey = JSON.stringify([boardPath, itemId]);
+    const existingRequest = sourceRequests.current.get(requestKey);
+    if (existingRequest?.item === item) return existingRequest.promise;
+
+    const token = ++sourceRequestSequence.current;
+
+    setSourceStates((current) => {
+      const next = new Map(current);
+      next.set(itemId, { item, loading: true });
+      return next;
+    });
+
+    const isCurrentRequest = () =>
+      sourceBoardPathRef.current === boardPath &&
+      sourceRequests.current.get(requestKey)?.token === token &&
+      itemsByIdRef.current.get(itemId)?.item === item;
+
+    const request = Promise.resolve()
+      .then(() => getSource(item))
+      .then((result) => {
+        if (!isCurrentRequest()) return null;
+        setSourceStates((current) => {
+          const next = new Map(current);
+          next.set(itemId, { item, loading: false, result });
+          return next;
+        });
+        return result;
+      })
+      .catch(() => {
+        if (!isCurrentRequest()) return null;
+        setSourceStates((current) => {
+          const next = new Map(current);
+          next.set(itemId, { item, loading: false, failed: true });
+          return next;
+        });
+        return null;
+      })
+      .finally(() => {
+        if (sourceRequests.current.get(requestKey)?.token === token) {
+          sourceRequests.current.delete(requestKey);
+        }
+      });
+
+    sourceRequests.current.set(requestKey, { boardPath, item, token, promise: request });
+    return request;
+  }, [getSource, itemsById, setSourceStates, sourceStates, workspace.boardPath]);
+
+  const wasOpenRef = useRef(false);
+  const lastActiveItemRef = useRef<string | null>(null);
+  useEffect(() => {
+    const opened = workspace.isOpen && !wasOpenRef.current;
+    const selectedAnotherItem = workspace.isOpen && workspace.activeItemId !== lastActiveItemRef.current;
+    wasOpenRef.current = workspace.isOpen;
+    lastActiveItemRef.current = workspace.activeItemId;
+
+    const pane = paneRef.current;
+    if (!pane || (!opened && (!selectedAnotherItem || pane.contains(pane.ownerDocument.activeElement)))) return;
+    pane.ownerDocument.defaultView?.requestAnimationFrame(() => headingRef.current?.focus({ preventScroll: true }));
+  }, [workspace.activeItemId, workspace.isOpen, workspace.view]);
+
+  if (!workspace.enabled || !workspace.isOpen) return null;
+
+  const returnToCard = (itemId: string | null, restoreOrigin = false) => {
+    if (!itemId || !itemsById.has(itemId)) return;
+    workspace.close(restoreOrigin);
+    onReturnToCard(itemId);
+  };
+
+  const addCurrentToAgenda = () => {
+    if (!activeItem || !activeEntry) return;
+    const itemId = activeItem.id;
+    workspace.addToAgenda(itemId, titleLine(activeItem), activeEntry.laneTitle);
+    void loadSource(itemId);
+  };
+
+  const openSummary = async () => {
+    const boardPath = workspace.boardPath;
+    await Promise.all(workspace.agenda.map((entry) => loadSource(entry.itemId)));
+    if (sourceBoardPathRef.current !== boardPath) return;
+    setSummarySelectionMessage('');
+    workspace.showSummary();
+  };
+
+  const summary = workspace.view === 'summary' ? buildMeetingSummary(workspace.agenda.map((entry) => {
+    const item = itemsById.get(entry.itemId)?.item;
+    const cached = sourceStates.get(entry.itemId);
+    const sourceLink = item && cached?.item === item && cached.result?.rawMarkdown != null
+      ? cached.result.sourceLink
+      : undefined;
+    return { ...entry, sourceLink };
+  }), sourceLabels()) : '';
+  const currentTopicIndex = topic
+    ? workspace.agenda.findIndex((entry) => entry.itemId === topic.itemId)
+    : -1;
+  const currentTopicPosition = currentTopicIndex >= 0 ? currentTopicIndex + 1 : 0;
+  const previousTopic = currentTopicIndex > 0 ? workspace.agenda[currentTopicIndex - 1] : undefined;
+  const nextTopic = currentTopicIndex >= 0 ? workspace.agenda[currentTopicIndex + 1] : undefined;
+  const detailItemIsInAgenda = activeItem
+    ? workspace.agenda.some((entry) => entry.itemId === activeItem.id)
+    : false;
+
+  return (
+    <aside
+      ref={paneRef}
+      className="kanban-plugin__workspace-pane"
+      data-testid="board-workspace-pane"
+      data-workspace-mode={workspace.view}
+      aria-labelledby={headingId}
+      data-view={workspace.view}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        workspace.close(true);
+      }}
+    >
+      <header className="kanban-plugin__workspace-header">
+        <h2 id={headingId} ref={headingRef} tabIndex={-1} className="kanban-plugin__workspace-heading">
+          {workspaceTitle}
+        </h2>
+        <div className="kanban-plugin__workspace-tabs" role="group" aria-label={text('Board workspace')}>
+          <button
+            type="button"
+            aria-pressed={workspace.view === 'details'}
+            className={classcat({ 'is-active': workspace.view === 'details' })}
+            data-workspace-action="show-details"
+            onClick={() => workspace.openDetails()}
+          >
+            {text('Board and details')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={workspace.view === 'discussion'}
+            className={classcat({ 'is-active': workspace.view === 'discussion' })}
+            data-workspace-action="show-discussion"
+            onClick={workspace.openDiscussion}
+          >
+            {text('Discussion')} <span className="kanban-plugin__workspace-count">{workspace.agendaCount}</span>
+          </button>
+        </div>
+      </header>
+
+      {workspace.view === 'details' && (
+        <div className="kanban-plugin__workspace-scroll">
+          {activeItem && activeEntry && activeTitle ? (
+            <article className="kanban-plugin__workspace-details" aria-labelledby={cardTitleId}>
+              <div className="kanban-plugin__workspace-detail-topline">
+                <p className="kanban-plugin__workspace-eyebrow">
+                  {activeEntry.laneTitle} · Tasks: {describeTaskStatus(getTaskStatusLabel(activeItem, topicTaskStatusSettings))}
+                </p>
+                <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="return-to-board" onClick={() => workspace.close(true)}>
+                  ← {text('Return to board')}
+                </button>
+              </div>
+
+              <div id={cardTitleId} className="kanban-plugin__workspace-card-title">
+                <MarkdownRenderer markdownString={activeTitle.title} />
+              </div>
+              {activeTitle.description && (
+                <div className="kanban-plugin__workspace-description">
+                  <MarkdownRenderer markdownString={activeTitle.description} />
+                </div>
+              )}
+
+              {getCardDateFields(activeItem).length > 0 && (
+                <dl className="kanban-plugin__workspace-dates">
+                  {getCardDateFields(activeItem).map((field) => (
+                    <div key={field.key}>
+                      <dt>{text(field.label)}</dt>
+                      <dd>{field.key === 'time'
+                        ? field.value
+                        : formatWorkspaceDate(field.value, dateFormat, dateDisplayFormat)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+
+              {getCardRecurrence(activeItem) && (
+                <p className="kanban-plugin__workspace-repeat">
+                  <span aria-hidden="true">⟳</span> {text('Repeat')} · {getCardRecurrence(activeItem)}
+                </p>
+              )}
+
+              <Subtasks item={activeItem} doneSymbols={doneSymbols} cancelledSymbols={cancelledSymbols} />
+
+              <div className="kanban-plugin__workspace-actions">
+                <button
+                  type="button"
+                  className="kanban-plugin__workspace-primary"
+                  data-workspace-action={detailItemIsInAgenda ? 'remove-agenda' : 'add-agenda'}
+                  aria-pressed={detailItemIsInAgenda}
+                  onClick={() => detailItemIsInAgenda
+                    ? workspace.removeFromAgenda(activeItem.id)
+                    : addCurrentToAgenda()}
+                >
+                  {detailItemIsInAgenda ? text('Remove from agenda') : text('Add to agenda')}
+                </button>
+              </div>
+
+              <SourceDisclosure
+                itemId={activeItem.id}
+                sourceItem={activeItem}
+                sourceState={activeSource}
+                loadSource={loadSource}
+              />
+            </article>
+          ) : (
+            <div className="kanban-plugin__workspace-empty" role="status">
+              <p>{text('Card no longer available')}</p>
+              {workspace.activeItemId && <button type="button" onClick={() => workspace.openDiscussion()}>{text('Continue discussion')}</button>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {workspace.view === 'discussion' && (
+        <DiscussionView
+          workspace={workspace}
+          itemsById={itemsById}
+          topic={topic}
+          topicEntry={topicEntry}
+          topicItem={topicItem}
+          topicTitle={topicTitle}
+          topicPosition={currentTopicPosition}
+          previousTopicId={previousTopic?.itemId}
+          nextTopicId={nextTopic?.itemId}
+          doneSymbols={doneSymbols}
+          cancelledSymbols={cancelledSymbols}
+          dateFormat={dateFormat}
+          dateDisplayFormat={dateDisplayFormat}
+          onReturnToCard={returnToCard}
+          onOpenSummary={openSummary}
+        />
+      )}
+
+      {workspace.view === 'summary' && (
+        <section className="kanban-plugin__workspace-summary" aria-labelledby={headingId}>
+          <div className="kanban-plugin__workspace-summary-head">
+            <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="back-to-discussion" onClick={workspace.backToDiscussion}>
+              ← {text('Discussion')}
+            </button>
+          </div>
+          <p className="kanban-plugin__workspace-hint">{text('Preview the Markdown, select it, then copy it manually.')}</p>
+          <textarea
+            ref={summaryTextRef}
+            className="kanban-plugin__workspace-markdown"
+            data-workspace-preview="markdown"
+            aria-label={text('Meeting summary Markdown')}
+            readOnly
+            value={summary}
+            rows={Math.min(24, Math.max(8, summary.split('\n').length + 1))}
+            onFocus={() => setSummarySelectionMessage('')}
+          />
+          <div className="kanban-plugin__workspace-actions">
+            <button
+              type="button"
+              className="kanban-plugin__workspace-primary"
+              data-workspace-action="select-markdown"
+              onClick={() => {
+                summaryTextRef.current?.focus();
+                summaryTextRef.current?.select();
+                setSummarySelectionMessage(text('Markdown selected. Copy it manually.'));
+              }}
+            >
+              {text('Select Markdown')}
+            </button>
+            <span className="kanban-plugin__workspace-live" aria-live="polite">{summarySelectionMessage}</span>
+          </div>
+        </section>
+      )}
+    </aside>
+  );
+}
+
+interface SubtasksProps {
+  item: Item;
+  doneSymbols: string[];
+  cancelledSymbols: string[];
+}
+
+function Subtasks({ item, doneSymbols, cancelledSymbols }: SubtasksProps) {
+  const subtasks = getCardSubtasks(item);
+  if (subtasks.length === 0) return null;
+
+  return (
+    <section className="kanban-plugin__workspace-subtasks" aria-label={text('Subtasks')}>
+      <h3>{withCount(text('Subtasks: {count}'), { count: subtasks.length })}</h3>
+      <ul>
+        {subtasks.map((subtask, index) => {
+          const status = getCheckCharKind(subtask.checkChar, doneSymbols, cancelledSymbols);
+          return (
+            <li key={`${subtask.lineIndex}-${index}`}>
+              <span className={classcat([
+                'kanban-plugin__workspace-task-mark',
+                status === 'done' && 'is-done',
+                status === 'cancelled' && 'is-cancelled',
+              ])} aria-label={describeTaskStatus(status)}>
+                {status === 'done' ? '✓' : status === 'cancelled' ? '−' : '○'}
+              </span>
+              <span className="kanban-plugin__workspace-subtask-content">
+                <MarkdownRenderer markdownString={subtask.text.trim()} />
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+interface SourceDisclosureProps {
+  itemId: string;
+  sourceItem: Item;
+  sourceState?: SourceState;
+  loadSource(itemId: string): Promise<BoardWorkspaceSource | null>;
+}
+
+function SourceDisclosure({ itemId, sourceItem, sourceState, loadSource }: SourceDisclosureProps) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [itemId]);
+  useEffect(() => {
+    if (open && sourceState?.item !== sourceItem && !sourceState?.loading) void loadSource(itemId);
+  }, [itemId, loadSource, open, sourceItem, sourceState]);
+
+  return (
+    <details
+      className="kanban-plugin__workspace-source"
+      data-workspace-action="toggle-source"
+      open={open}
+      onToggle={(event) => {
+        const shouldOpen = (event.currentTarget as HTMLDetailsElement).open;
+        setOpen(shouldOpen);
+        if (shouldOpen && sourceState?.result?.rawMarkdown == null && !sourceState?.loading) void loadSource(itemId);
+      }}
+    >
+      <summary>{text('Show Markdown')}</summary>
+      {sourceState?.loading && <p className="kanban-plugin__workspace-hint" role="status">{text('Loading source')}</p>}
+      {sourceState?.failed && <p className="kanban-plugin__workspace-hint" role="status">{text('Source unavailable')}</p>}
+      {sourceState?.result && (
+        <>
+          {sourceState.result.sourceLink && (
+            <div className="kanban-plugin__workspace-source-link">
+              <span>{text('Source')}</span>
+              <MarkdownRenderer markdownString={sourceState.result.sourceLink} />
+            </div>
+          )}
+          {sourceState.result.path && (
+            <p className="kanban-plugin__workspace-source-path">{sourceState.result.path}</p>
+          )}
+          {sourceState.result.rawMarkdown === null
+            ? <p className="kanban-plugin__workspace-hint">{text('Source unavailable')}</p>
+            : <pre dir="auto" data-workspace-source="markdown">{sourceState.result.rawMarkdown}</pre>}
+        </>
+      )}
+    </details>
+  );
+}
+
+interface DiscussionViewProps {
+  workspace: BoardWorkspaceProps['workspace'];
+  itemsById: Map<string, BoardWorkspaceItem>;
+  topic?: BoardAgendaItem;
+  topicEntry?: BoardWorkspaceItem;
+  topicItem?: Item;
+  topicTitle: { title: string; description: string } | null;
+  topicPosition: number;
+  previousTopicId?: string;
+  nextTopicId?: string;
+  doneSymbols: string[];
+  cancelledSymbols: string[];
+  dateFormat: string;
+  dateDisplayFormat: string;
+  onReturnToCard(itemId: string | null): void;
+  onOpenSummary(): Promise<void>;
+}
+
+function DiscussionView({
+  workspace,
+  itemsById,
+  topic,
+  topicEntry,
+  topicItem,
+  topicTitle,
+  topicPosition,
+  previousTopicId,
+  nextTopicId,
+  doneSymbols,
+  cancelledSymbols,
+  dateFormat,
+  dateDisplayFormat,
+  onReturnToCard,
+  onOpenSummary,
+}: DiscussionViewProps) {
+  const { view } = useContext(KanbanContext);
+  const topicTitleId = view.id + '-workspace-topic-title';
+  const [agendaVisible, setAgendaVisible] = useState(true);
+  const taskStatusSettings = {
+    coreStatuses: [...doneSymbols, ...cancelledSymbols].map((symbol) => ({
+      symbol,
+      type: doneSymbols.includes(symbol) ? 'DONE' : 'CANCELLED',
+    })),
+  };
+
+  return (
+    <div className="kanban-plugin__workspace-discussion">
+      <div className="kanban-plugin__workspace-session-bar">
+        <div>
+          <strong>{withCount(text('Discussed {count} of {total}'), {
+            count: workspace.discussedCount,
+            total: workspace.agendaCount,
+          })}</strong>
+          {workspace.deferredCount > 0 && (
+            <span className="kanban-plugin__workspace-deferred-count">
+              · {withCount(text('Deferred {count}'), { count: workspace.deferredCount })}
+            </span>
+          )}
+        </div>
+        <div className="kanban-plugin__workspace-session-actions">
+          <button type="button" className="kanban-plugin__workspace-quiet" onClick={workspace.toggleHideDrafts}>
+            {workspace.hideDrafts ? text('Show drafts') : text('Hide drafts')}
+          </button>
+          <button type="button" className="kanban-plugin__workspace-primary" data-workspace-action="open-summary" onClick={() => void onOpenSummary()}>
+            {text('Meeting summary')}
+          </button>
+        </div>
+      </div>
+
+      <div className="kanban-plugin__workspace-discussion-grid">
+        <section className={classcat([
+          'kanban-plugin__workspace-agenda',
+          !agendaVisible && 'is-hidden-narrow',
+        ])} aria-label={text('Agenda')}>
+          <div className="kanban-plugin__workspace-agenda-head">
+            <h3>{text('Agenda')}</h3>
+            <button
+              type="button"
+              className={classcat({ 'is-active': workspace.isReordering })}
+              data-workspace-action="toggle-reorder"
+              aria-pressed={workspace.isReordering}
+              onClick={workspace.toggleReordering}
+            >
+              {workspace.isReordering ? text('Done') : text('Reorder agenda')}
+            </button>
+          </div>
+          {workspace.agenda.length === 0 ? (
+            <p className="kanban-plugin__workspace-empty">{text('Add cards to the agenda from their details.')}</p>
+          ) : (
+            <ol data-workspace-agenda>
+              {workspace.agenda.map((entry, index) => {
+                const isMissing = !itemsById.has(entry.itemId);
+                const selected = entry.itemId === topic?.itemId;
+                return (
+                  <li key={entry.itemId} data-agenda-item-id={entry.itemId}>
+                    <div className="kanban-plugin__workspace-agenda-row">
+                      <button
+                        type="button"
+                        data-workspace-action="select-agenda-item"
+                        aria-current={selected ? 'step' : undefined}
+                        aria-label={withCount(text('Agenda item {position} of {total}'), {
+                          position: index + 1,
+                          total: workspace.agendaCount,
+                        }) + `: ${entry.title}`}
+                        onClick={() => {
+                          workspace.setTopic(entry.itemId);
+                          setAgendaVisible(false);
+                        }}
+                      >
+                        <span className="kanban-plugin__workspace-agenda-number">{index + 1}</span>
+                        <span className="kanban-plugin__workspace-agenda-copy">
+                          <span className="kanban-plugin__workspace-agenda-title">{entry.title}</span>
+                          <small className={classcat([
+                            entry.status === 'discussed' && 'is-discussed',
+                            entry.status === 'deferred' && 'is-deferred',
+                            isMissing && 'is-missing',
+                          ])}>
+                            {isMissing ? text('Card no longer available') : describeStatus(entry.status)}
+                          </small>
+                          {!workspace.hideDrafts && (entry.decision || entry.nextStep) && (
+                            <small className="kanban-plugin__workspace-draft-preview">
+                              {[entry.decision, entry.nextStep].filter(Boolean).join(' · ')}
+                            </small>
+                          )}
+                        </span>
+                      </button>
+                      {workspace.isReordering && (
+                        <div className="kanban-plugin__workspace-order-actions">
+                          <button
+                            type="button"
+                            data-workspace-action="move-agenda-up"
+                            aria-label={`${text('Move up')}: ${entry.title}`}
+                            disabled={index === 0}
+                            onClick={() => workspace.moveAgenda(entry.itemId, -1)}
+                          >↑</button>
+                          <button
+                            type="button"
+                            data-workspace-action="move-agenda-down"
+                            aria-label={`${text('Move down')}: ${entry.title}`}
+                            disabled={index === workspace.agenda.length - 1}
+                            onClick={() => workspace.moveAgenda(entry.itemId, 1)}
+                          >↓</button>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        className="kanban-plugin__workspace-agenda-remove"
+                        data-workspace-action="remove-agenda-item"
+                        aria-label={`${text('Remove from agenda')}: ${entry.title}`}
+                        title={text('Remove from agenda')}
+                        onClick={() => workspace.removeFromAgenda(entry.itemId)}
+                      >×</button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </section>
+
+        <article className="kanban-plugin__workspace-topic" data-agenda-topic-id={topic?.itemId} aria-labelledby={topicTitleId}>
+          <div className="kanban-plugin__workspace-topic-topline">
+            <button
+              type="button"
+              className="kanban-plugin__workspace-quiet kanban-plugin__workspace-agenda-back"
+              onClick={() => setAgendaVisible((visible) => !visible)}
+            >
+              ← {text(agendaVisible ? 'Hide agenda' : 'Agenda')}
+            </button>
+            {topic && (
+              <p className="kanban-plugin__workspace-eyebrow">
+                {withCount(text('Agenda item {position} of {total}'), {
+                  position: topicPosition,
+                  total: workspace.agendaCount,
+                })} · {describeStatus(topic.status)}
+              </p>
+            )}
+            {topicItem && <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="return-topic-to-board" onClick={() => onReturnToCard(topic.itemId)}>
+              ▥ {text('On the board')}
+            </button>}
+          </div>
+
+          {topic ? (
+            <>
+              <div className="kanban-plugin__workspace-topic-content">
+                {topicItem && topicEntry && topicTitle ? (
+                  <>
+                    <h3 id={topicTitleId}>{topicTitle.title || topic.title}</h3>
+                    <p className="kanban-plugin__workspace-eyebrow">
+                      {topicEntry.laneTitle} · Tasks: {describeTaskStatus(getTaskStatusLabel(topicItem, taskStatusSettings))}
+                    </p>
+                    {topicTitle.description && (
+                      <div className="kanban-plugin__workspace-description">
+                        <MarkdownRenderer markdownString={topicTitle.description} />
+                      </div>
+                    )}
+                    {getCardDateFields(topicItem).length > 0 && (
+                      <dl className="kanban-plugin__workspace-dates">
+                        {getCardDateFields(topicItem).map((field) => (
+                          <div key={field.key}>
+                            <dt>{text(field.label)}</dt>
+                            <dd>{field.key === 'time'
+                              ? field.value
+                              : formatWorkspaceDate(field.value, dateFormat, dateDisplayFormat)}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                    {getCardRecurrence(topicItem) && (
+                      <p className="kanban-plugin__workspace-repeat">⟳ {text('Repeat')} · {getCardRecurrence(topicItem)}</p>
+                    )}
+                    <Subtasks item={topicItem} doneSymbols={doneSymbols} cancelledSymbols={cancelledSymbols} />
+                  </>
+                ) : (
+                  <div className="kanban-plugin__workspace-unresolved" role="status">
+                    <h3 id={topicTitleId}>{topic.title}</h3>
+                    <p>{text('Card no longer available')}</p>
+                    <p>{topic.laneTitle}</p>
+                  </div>
+                )}
+
+                {!workspace.hideDrafts && (
+                  <div className="kanban-plugin__workspace-notes">
+                    <label>
+                      <span>{text('Decision')}</span>
+                      <textarea
+                        rows={3}
+                        data-agenda-field="decision"
+                        value={topic.decision}
+                        onInput={(event) => workspace.setDecision(topic.itemId, (event.currentTarget as HTMLTextAreaElement).value)}
+                      />
+                    </label>
+                    <label>
+                      <span>{text('Next step')}</span>
+                      <input
+                        type="text"
+                        data-agenda-field="next-step"
+                        value={topic.nextStep}
+                        onInput={(event) => workspace.setNextStep(topic.itemId, (event.currentTarget as HTMLInputElement).value)}
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              <footer className="kanban-plugin__workspace-topic-footer">
+                <div>
+                  <button
+                    type="button"
+                    disabled={!previousTopicId}
+                    onClick={() => previousTopicId && workspace.setTopic(previousTopicId)}
+                  >
+                    ← {text('Previous')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!nextTopicId}
+                    onClick={() => nextTopicId && workspace.setTopic(nextTopicId)}
+                  >
+                    {text('Next')} →
+                  </button>
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    className={classcat({ 'is-active': topic.status === 'deferred' })}
+                    data-agenda-status="deferred"
+                    aria-pressed={topic.status === 'deferred'}
+                    onClick={() => workspace.setAgendaStatus(topic.itemId, topic.status === 'deferred' ? 'pending' : 'deferred')}
+                  >
+                    {text('Defer')}
+                  </button>
+                  <button
+                    type="button"
+                    className="kanban-plugin__workspace-primary"
+                    data-agenda-status="discussed"
+                    aria-pressed={topic.status === 'discussed'}
+                    onClick={() => workspace.setAgendaStatus(topic.itemId, topic.status === 'discussed' ? 'pending' : 'discussed')}
+                  >
+                    {text('Discussed')}
+                  </button>
+                </div>
+              </footer>
+            </>
+          ) : (
+            <div className="kanban-plugin__workspace-empty">
+              <h3 id={topicTitleId}>{text('Agenda')}</h3>
+              <p>{text('Add cards to the agenda from their details.')}</p>
+            </div>
+          )}
+        </article>
+      </div>
+    </div>
+  );
+}

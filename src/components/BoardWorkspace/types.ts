@@ -1,0 +1,68 @@
+import type { Item } from '../types';
+
+export type BoardWorkspaceView = 'details' | 'discussion' | 'summary';
+
+export type AgendaStatus = 'pending' | 'discussed' | 'deferred';
+
+export interface BoardAgendaItem {
+  itemId: string;
+  /** Last known title and lane are retained when the parsed card disappears. */
+  title: string;
+  laneTitle: string;
+  status: AgendaStatus;
+  decision: string;
+  nextStep: string;
+}
+
+export interface BoardWorkspaceItem {
+  item: Item;
+  laneTitle: string;
+}
+
+export interface BoardWorkspaceSource {
+  path: string;
+  rawMarkdown: string | null;
+  sourceLink: string;
+}
+
+export type BoardWorkspaceSourceReader = (item: Item) => Promise<BoardWorkspaceSource>;
+
+export interface BoardWorkspaceController {
+  readonly boardPath: string;
+  readonly enabled: boolean;
+  readonly isOpen: boolean;
+  readonly activeItemId: string | null;
+  readonly view: BoardWorkspaceView;
+  readonly topicItemId: string | null;
+  readonly agenda: readonly BoardAgendaItem[];
+  readonly agendaCount: number;
+  readonly discussedCount: number;
+  readonly deferredCount: number;
+  readonly hideDrafts: boolean;
+  readonly isReordering: boolean;
+  open(itemId: string, origin: HTMLElement): void;
+  close(restoreFocus?: boolean): void;
+  openDiscussion(): void;
+  openDetails(itemId?: string): void;
+  showSummary(): void;
+  backToDiscussion(): void;
+  addToAgenda(itemId: string, title: string, laneTitle: string): void;
+  removeFromAgenda(itemId: string): void;
+  updateAgendaSnapshot(itemId: string, title: string, laneTitle: string): void;
+  setTopic(itemId: string): void;
+  setAgendaStatus(itemId: string, status: AgendaStatus): void;
+  setDecision(itemId: string, value: string): void;
+  setNextStep(itemId: string, value: string): void;
+  moveAgenda(itemId: string, delta: -1 | 1): void;
+  toggleHideDrafts(): void;
+  toggleReordering(): void;
+}
+
+export interface BoardWorkspaceProps {
+  workspace: BoardWorkspaceController;
+  /** All parsed cards, including cards hidden by the current board filters. */
+  items: readonly BoardWorkspaceItem[];
+  getSource: BoardWorkspaceSourceReader;
+  /** Parent reveals the exact parsed item, bypassing filters when needed. */
+  onReturnToCard(itemId: string): void;
+}

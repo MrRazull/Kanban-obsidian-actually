@@ -9,10 +9,11 @@ import {
   useMemo,
   useRef,
 } from 'preact/hooks';
-import { StateManager } from 'src/StateManager';
 import { useNestedEntityPath } from 'src/dnd/components/Droppable';
+import { getEntityFromPath } from 'src/dnd/util/data';
 import { Path } from 'src/dnd/types';
-import { getTaskStatusDone, toggleTaskString } from 'src/parsers/helpers/inlineMetadata';
+import { collectDoneSymbols, isDoneSymbol } from 'src/helpers/taskStatus';
+import { getTaskStatusDone } from 'src/parsers/helpers/inlineMetadata';
 
 import { MarkdownEditor, allowNewLine } from '../Editor/MarkdownEditor';
 import {
@@ -22,6 +23,12 @@ import {
 import { KanbanContext, SearchContext } from '../context';
 import { c, useGetDateColorFn, useGetTagColorFn } from '../helpers';
 import { EditState, EditingState, Item, isEditing } from '../types';
+import {
+  findCurrentSubtask,
+  normalizeSubtaskDisplay,
+  renderSubtaskMarkdown,
+  toggleSubtaskLine,
+} from './subtasks';
 import { DateAndTime, RelativeDate } from './DateAndTime';
 import { InlineMetadata } from './InlineMetadata';
 import {
@@ -82,45 +89,6 @@ export interface ItemContentProps {
   showMetadata?: boolean;
   editState: EditState;
   isStatic: boolean;
-}
-
-function checkCheckbox(stateManager: StateManager, title: string, checkboxIndex: number) {
-  let count = 0;
-
-  const lines = title.split(/\n\r?/g);
-  const results: string[] = [];
-
-  lines.forEach((line) => {
-    if (count > checkboxIndex) {
-      results.push(line);
-      return;
-    }
-
-    const match = line.match(/^(\s*>)*(\s*[-+*]\s+?\[)([^\]])(\]\s+)/);
-
-    if (match) {
-      if (count === checkboxIndex) {
-        const updates = toggleTaskString(line, stateManager.file);
-        if (updates) {
-          results.push(updates);
-        } else {
-          const check = match[3] === ' ' ? getTaskStatusDone() : ' ';
-          const m1 = match[1] ?? '';
-          const m2 = match[2] ?? '';
-          const m4 = match[4] ?? '';
-          results.push(m1 + m2 + check + m4 + line.slice(match[0].length));
-        }
-      } else {
-        results.push(line);
-      }
-      count++;
-      return;
-    }
-
-    results.push(line);
-  });
-
-  return results.join('\n');
 }
 
 export function Tags({
@@ -191,6 +159,11 @@ export const ItemContent = memo(function ItemContent({
   const { stateManager, filePath, boardModifiers } = useContext(KanbanContext);
   const getDateColor = useGetDateColorFn(stateManager);
   const titleRef = useRef<string | null>(null);
+  const subtaskDisplay = normalizeSubtaskDisplay(stateManager.useSetting('subtask-display'));
+  const renderedMarkdown = useMemo(
+    () => renderSubtaskMarkdown(item.data.title, subtaskDisplay),
+    [item.data.title, subtaskDisplay.subtaskText, subtaskDisplay.subtaskCheckbox]
+  );
 
   useEffect(() => {
     if (editState === EditingState.complete) {
@@ -237,6 +210,8 @@ export const ItemContent = memo(function ItemContent({
 
   const onCheckboxContainerClick = useCallback(
     (e: PointerEvent) => {
+      if (isStatic || !subtaskDisplay.subtaskCheckbox) return;
+
       const target = e.target as HTMLElement;
 
       if (target.hasClass('task-list-item-checkbox')) {
@@ -245,13 +220,32 @@ export const ItemContent = memo(function ItemContent({
         }
 
         const checkboxIndex = parseInt(target.dataset.checkboxIndex, 10);
-        const checked = checkCheckbox(stateManager, item.data.titleRaw, checkboxIndex);
-        const updated = stateManager.updateItemContent(item, checked);
+        if (!Number.isInteger(checkboxIndex) || checkboxIndex < 0) return;
 
-        boardModifiers.updateItem(path, updated);
+        // Resolve against the current board by stable ID. A stale DOM node must
+        // not apply its old path/index to a different card after a move/delete.
+        const current = findCurrentSubtask(
+          stateManager.state,
+          item.id,
+          item.data.titleRaw,
+          checkboxIndex
+        );
+        if (!current) return;
+        const currentItem = getEntityFromPath(stateManager.state, current.path) as Item;
+        if (currentItem.id !== item.id || currentItem.data.titleRaw !== current.titleRaw) return;
+
+        const taskSettings = (stateManager.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings?.statusSettings ?? null;
+        const doneSymbols = collectDoneSymbols(taskSettings);
+        const nextChar = isDoneSymbol(current.checkbox.checkChar, doneSymbols) ? ' ' : getTaskStatusDone();
+        const checked = toggleSubtaskLine(current.titleRaw, checkboxIndex, nextChar);
+        if (checked === null) return;
+
+        const updated = stateManager.updateItemContent(currentItem, checked);
+
+        boardModifiers.updateItem(current.path, updated);
       }
     },
-    [path, boardModifiers, stateManager, item]
+    [boardModifiers, stateManager, item, subtaskDisplay.subtaskCheckbox, isStatic]
   );
 
   if (!isStatic && isEditing(editState)) {
@@ -286,7 +280,7 @@ export const ItemContent = memo(function ItemContent({
         <MarkdownClonedPreviewRenderer
           entityId={item.id}
           className={c('item-markdown')}
-          markdownString={item.data.title}
+          markdownString={renderedMarkdown}
           searchQuery={searchQuery}
           onPointerUp={onCheckboxContainerClick}
         />
@@ -294,7 +288,7 @@ export const ItemContent = memo(function ItemContent({
         <MarkdownRenderer
           entityId={item.id}
           className={c('item-markdown')}
-          markdownString={item.data.title}
+          markdownString={renderedMarkdown}
           searchQuery={searchQuery}
           onPointerUp={onCheckboxContainerClick}
         />

@@ -25,6 +25,14 @@ import {
 
 const entry = (before, after, label = 'Изменение доски', at = 0) => ({ before, after, label, at });
 
+test('zero merge window keeps distinct commands separate even at the same timestamp', () => {
+  let state = createBoardHistory(50, 'A');
+  state = pushBoardHistoryEntry(state, entry('A', 'B', 'Capture', 1000), { mergeWindowMs: 0 });
+  state = pushBoardHistoryEntry(state, entry('B', 'C', 'Capture', 1000), { mergeWindowMs: 0 });
+  assert.equal(boardHistorySize(state), 2);
+  assert.equal(undoBoardHistory(state).entry.before, 'B');
+});
+
 test('push: запись добавляет снимок и делает undo доступным', () => {
   let state = createBoardHistory(50, 'A');
 

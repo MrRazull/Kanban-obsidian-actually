@@ -1,14 +1,63 @@
 import Choices, { Choices as IChoices } from 'choices.js';
 import update from 'immutability-helper';
-import { App, Setting, TFile, TFolder, Vault } from 'obsidian';
+import { App, DropdownComponent, Setting, TFile, TFolder, Vault } from 'obsidian';
 
 import { KanbanSettings, SettingsManager } from './Settings';
 import { getTemplatePlugins } from './components/helpers';
 import { t } from './lang/helpers';
+import { W2SelectOption } from './settings/w2Settings';
 
 export const defaultDateTrigger = '@';
 export const defaultTimeTrigger = '@@';
 export const defaultMetadataPosition = 'body';
+
+/**
+ * Волна 2: кнопка «вернуть как глобально» для строки настроек (D36).
+ *
+ * Механизм тот же, что у существующих view-настроек: снять локальное значение
+ * (`$unset`), после чего доска снова читает глобальную настройку. Показывается
+ * только в панели доски — в глобальных настройках снимать нечего.
+ */
+export function addW2ResetButton(params: {
+  setting: Setting;
+  manager: SettingsManager;
+  key: keyof KanbanSettings;
+  onReset?: () => void;
+  tooltip?: string;
+}) {
+  const { setting, manager, key, onReset, tooltip } = params;
+
+  setting.addExtraButton((button) => {
+    button
+      .setIcon('lucide-rotate-ccw')
+      .setTooltip(tooltip || t('Reset to default'))
+      .onClick(() => {
+        if (onReset) onReset();
+
+        manager.applySettingsUpdate({
+          $unset: [key],
+        } as any);
+      });
+  });
+}
+
+/** Волна 2: заполнить dropdown вариантами из каталога настроек. */
+export function addW2SelectOptions(dropdown: DropdownComponent, options: W2SelectOption[]) {
+  options.forEach((option) => {
+    dropdown.addOption(option.value, t(option.labelKey));
+  });
+}
+
+/**
+ * Волна 2: строка состояния под описанием — видно, откуда берётся значение
+ * («переопределено на доске» vs «глобальное»). Требование D36.
+ */
+export function addW2ScopeNote(setting: Setting, note: string) {
+  setting.descEl.createDiv({
+    cls: 'kanban-plugin__w2-scope',
+    text: note,
+  });
+}
 
 export function getFolderChoices(app: App) {
   const folderList: IChoices.Choice[] = [];

@@ -3,12 +3,15 @@ import { KanbanView } from 'src/KanbanView';
 import { StateManager } from 'src/StateManager';
 import { IntersectionObserverHandler } from 'src/dnd/managers/ScrollManager';
 import { CardFilterState } from 'src/helpers/cardFilters';
+import { ResolvedNamedCardView } from 'src/helpers/namedCardViews';
 
 import { BoardModifiers } from '../helpers/boardModifiers';
 import { Item, Lane, LaneSort } from './types';
 
 export interface KanbanContextProps {
   filePath?: string;
+  workflowUi?: boolean;
+  openCardDetails?: (itemId: string, origin: HTMLElement) => void;
   stateManager: StateManager;
   boardModifiers: BoardModifiers;
   view: KanbanView;
@@ -25,12 +28,21 @@ export interface SearchContextProps {
 
 export const SearchContext = createContext<SearchContextProps | null>(null);
 
+export interface BulkCardSelectionContextProps {
+  active: boolean;
+  selectedIds: ReadonlySet<string>;
+  toggle: (itemId: string) => void;
+}
+
+export const BulkCardSelectionContext = createContext<BulkCardSelectionContextProps | null>(null);
+
 /**
  * B6.4: сохранённые фильтры-пресеты. Влияют только на отображение: файл доски
  * и текст карточек не меняются.
  */
 export interface CardFilterContextProps {
   filter: CardFilterState;
+  filterIsActive: boolean;
   isActive: boolean;
   /** Теги, которые реально есть на доске — для выпадающего списка. */
   tags: string[];
@@ -38,6 +50,13 @@ export interface CardFilterContextProps {
   visibleCards: number;
   matches: (item: Item) => boolean;
   setFilter: (filter: CardFilterState) => void;
+  /** Named views are selected only in component memory and are never written to layout or board settings. */
+  namedViews: ResolvedNamedCardView[];
+  activeNamedViewId: string | null;
+  activeNamedView: ResolvedNamedCardView | null;
+  setActiveNamedViewId: (id: string | null) => void;
+  /** One row temporarily bypassed by a block-link reveal. */
+  revealedItemId: string | null;
 }
 
 export const CardFilterContext = createContext<CardFilterContextProps | null>(null);

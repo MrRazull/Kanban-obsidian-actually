@@ -1,5 +1,6 @@
 import EventEmitter from 'eventemitter3';
 import update from 'immutability-helper';
+import { buildSettingsPatch } from './helpers/settingsBlock';
 import {
   HoverParent,
   HoverPopover,
@@ -21,6 +22,7 @@ import { Board } from './components/types';
 import { getParentWindow } from './dnd/util/getWindow';
 import { gotoNextDailyNote, gotoPrevDailyNote, hasFrontmatterKeyRaw } from './helpers';
 import { CardFilterState, normalizeCardFilter } from './helpers/cardFilters';
+import { parseBlockSubpath } from './helpers/cardReveal';
 import { recallCardFilter, rememberCardFilter } from './helpers/cardFilterStore';
 import { bindMarkdownEvents } from './helpers/renderMarkdown';
 import { PromiseQueue } from './helpers/util';
@@ -48,6 +50,7 @@ export class KanbanView extends TextFileView implements HoverParent {
    * Файл доски при этом не переписывается.
    */
   private _cardFilter: CardFilterState | null = null;
+  private pendingBlockReveal: string | null = null;
 
   get isPrimary(): boolean {
     return this.plugin.getStateManager(this.file)?.getAView() === this;
@@ -67,7 +70,7 @@ export class KanbanView extends TextFileView implements HoverParent {
     this.emitter = new EventEmitter();
     this.previewCache = new Map();
 
-    this.previewQueue = new PromiseQueue(() => this.emitter.emit('queueEmpty'));
+    this.previewQueue = new PromiseQueue(() => this.emitter.emit('queueEmpty'), () => this.getWindow());
 
     this.emitter.on('hotkey', ({ commandId }) => {
       switch (commandId) {
@@ -165,7 +168,9 @@ export class KanbanView extends TextFileView implements HoverParent {
   }
 
   async loadFile(file: TFile) {
-    this.plugin.removeView(this);
+    // TextFileView skips onLoadFile for the same TFile. Keep its live portal
+    // registered so an in-board block link can reach the current component.
+    if (this.file !== file) this.plugin.removeView(this);
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-ignore
     return super.loadFile(file);
@@ -261,8 +266,39 @@ export class KanbanView extends TextFileView implements HoverParent {
   }
 
   async setState(state: any, result: ViewStateResult): Promise<void> {
-    this.viewSettings = { ...state.kanbanViewState };
+    const sameFile = this.file?.path === state.file;
+    if (!sameFile || state.kanbanViewState !== undefined) {
+      this.viewSettings = { ...state.kanbanViewState };
+    }
+    if (!sameFile) {
+      this._cardFilter = null;
+      this.pendingBlockReveal = null;
+    }
     await super.setState(state, result);
+  }
+
+  setEphemeralState(state: unknown): void {
+    super.setEphemeralState(state);
+
+    const blockId = parseBlockSubpath((state as { subpath?: unknown } | null)?.subpath);
+    if (blockId) this.revealCardBlock(blockId);
+  }
+
+  /** Transient entry point for native `[[board#^blockId]]` navigation. */
+  revealCardBlock(blockId: string): boolean {
+    const normalized = blockId.startsWith('#^') ? parseBlockSubpath(blockId) : blockId.trim();
+    if (!normalized) return false;
+
+    this.pendingBlockReveal = normalized;
+    this.emitter.emit('reveal-card-block', normalized);
+    return true;
+  }
+
+  /** Keeps a native reveal request until the board component is ready to consume it. */
+  consumePendingBlockReveal(): string | null {
+    const pending = this.pendingBlockReveal;
+    this.pendingBlockReveal = null;
+    return pending;
   }
 
   getState() {
@@ -347,21 +383,20 @@ export class KanbanView extends TextFileView implements HoverParent {
   getBoardSettings() {
     const stateManager = this.plugin.stateManagers.get(this.file);
     const board = stateManager.state;
+    let previousSettings = board.data.settings;
 
     new SettingsModal(
       this,
       {
-        onSettingsChange: (settings) => {
-          const updatedBoard = update(board, {
-            data: {
-              settings: {
-                $set: settings,
-              },
-            },
-          });
-
-          // Save to disk, compute text of new board
-          stateManager.setState(updatedBoard);
+        onSettingsChange: async (settings) => {
+          const patch = buildSettingsPatch(
+            previousSettings as unknown as Record<string, unknown>,
+            settings as unknown as Record<string, unknown>
+          );
+          if (!Object.keys(patch).length) return true;
+          const saved = await stateManager.updateViewSettings(patch);
+          if (saved) previousSettings = settings;
+          return saved;
         },
       },
       board.data.settings

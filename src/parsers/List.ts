@@ -15,9 +15,11 @@ import {
 } from './formats/list';
 import { hydrateBoard, hydratePostOp } from './helpers/hydrateBoard';
 import { parseMarkdown } from './parseMarkdown';
+import { attachBoardSource, mergeBoardText, sourceBoardToMd } from './sourceDocument';
+import { reconcileStableBoardIds } from './helpers/stableBoardIds';
+import { t } from 'src/lang/helpers';
 
 const generatedKeys: Array<string | number> = [
-  'id',
   'date',
   'time',
   'titleSearch',
@@ -41,13 +43,22 @@ export class ListFormat implements BaseFormat {
   }
 
   boardToMd(board: Board) {
-    return boardToMd(board);
+    return sourceBoardToMd(board) ?? boardToMd(board);
+  }
+
+  applyBoardChange(currentMarkdown: string, baseBoard: Board, desiredBoard: Board) {
+    try {
+      return mergeBoardText(this.boardToMd(baseBoard), this.boardToMd(desiredBoard), currentMarkdown);
+    } catch (error) {
+      return { ok: false as const, reason: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   mdToBoard(md: string) {
     const { ast, settings, frontmatter } = parseMarkdown(this.stateManager, md);
-    const newBoard = astToUnhydratedBoard(this.stateManager, settings, frontmatter, ast, md);
+    const parsedBoard = astToUnhydratedBoard(this.stateManager, settings, frontmatter, ast, md);
     const { state } = this.stateManager;
+    const newBoard = state ? reconcileStableBoardIds(state, parsedBoard) : parsedBoard;
     const dv = getAPI();
 
     if (!this.stateManager.hasError() && state) {
@@ -68,10 +79,10 @@ export class ListFormat implements BaseFormat {
 
       const patchedBoard = diffApply(state, ops) as Board;
 
-      return hydratePostOp(this.stateManager, patchedBoard, ops);
+      return attachBoardSource(hydratePostOp(this.stateManager, patchedBoard, ops), ast, md, t('Archive'), t('Complete'));
     }
 
-    return hydrateBoard(this.stateManager, newBoard);
+    return attachBoardSource(hydrateBoard(this.stateManager, newBoard), ast, md, t('Archive'), t('Complete'));
   }
 
   reparseBoard() {

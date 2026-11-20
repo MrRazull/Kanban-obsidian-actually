@@ -8,10 +8,12 @@ import {
   taskFields,
 } from 'src/parsers/helpers/inlineMetadata';
 
-import { SearchContext } from '../context';
+import { KanbanContext, SearchContext } from '../context';
 import { c, parseMetadataWithOptions } from '../helpers';
 import { Item } from '../types';
 import { MetadataValue } from './MetadataTable';
+
+const workflowTaskDateKeys = new Set(['start', 'scheduled', 'due']);
 
 interface InlineMetadataProps {
   item: Item;
@@ -20,9 +22,11 @@ interface InlineMetadataProps {
 
 export function InlineMetadata({ item, stateManager }: InlineMetadataProps) {
   const search = useContext(SearchContext);
+  const context = useContext(KanbanContext) as { workflowUi?: boolean } | null;
+  const workflowUi = !!context?.workflowUi;
   const metaKeys = stateManager.getSetting('metadata-keys');
   const showInlineMetadata = stateManager.useSetting('inline-metadata-position') === 'footer';
-  const showTaskMetadata = stateManager.useSetting('move-task-metadata');
+  const showTaskMetadata = stateManager.useSetting('move-task-metadata') || workflowUi;
   const { inlineMetadata } = item.data.metadata;
 
   if (!inlineMetadata || (!showInlineMetadata && !showTaskMetadata)) return null;
@@ -35,6 +39,10 @@ export function InlineMetadata({ item, stateManager }: InlineMetadataProps) {
         const data = parseMetadataWithOptions(m, metaKeys);
         const { metadataKey: key, value, label: explicitLabel } = data;
         const isTaskMetadata = taskFields.has(key);
+        const workflowDateLabel =
+          workflowUi && isTaskMetadata && workflowTaskDateKeys.has(key)
+            ? lableToName(key)
+            : undefined;
 
         if (!showTaskMetadata && isTaskMetadata) return null;
         if (!showInlineMetadata && !isTaskMetadata) return null;
@@ -60,20 +68,26 @@ export function InlineMetadata({ item, stateManager }: InlineMetadataProps) {
             className={classcat([
               c('item-task-inline-metadata-item'),
               c(`inline-metadata__${classNameSlug}`),
+              workflowDateLabel && c('workflow-task-date-metadata'),
               {
                 'is-task-metadata': isTaskMetadata,
                 'is-emoji': isEmoji,
                 'is-date': isDate,
               },
             ])}
+            data-workflow-task-date={workflowDateLabel ? key : undefined}
             key={i}
           >
-            {!isDate && <span className={c('item-task-inline-metadata-item-key')}>{label}</span>}
+            {workflowDateLabel ? (
+              <span className={c('workflow-task-date-label')}>{workflowDateLabel}</span>
+            ) : (
+              !isDate && <span className={c('item-task-inline-metadata-item-key')}>{label}</span>
+            )}
             {!isEmojiPriority && (
               <span className={c('item-task-inline-metadata-item-value')}>
                 <MetadataValue
                   searchQuery={search?.query}
-                  dateLabel={isDate ? label : undefined}
+                  dateLabel={isDate && !workflowDateLabel ? label : undefined}
                   data={data}
                 />
               </span>

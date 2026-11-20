@@ -1,6 +1,6 @@
 import animateScrollTo from 'animated-scroll-to';
 import classcat from 'classcat';
-import { moment } from 'obsidian';
+import { Notice, moment } from 'obsidian';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'preact/compat';
 import { KanbanView } from 'src/KanbanView';
 import { StateManager } from 'src/StateManager';
@@ -16,8 +16,17 @@ import {
   isCardFilterActive,
   matchesCardFilter,
 } from 'src/helpers/cardFilters';
+import { matchesNamedCardView, resolveNamedCardViews } from 'src/helpers/namedCardViews';
+import { findBlockTarget } from 'src/helpers/cardReveal';
+import type { BulkCardAction } from 'src/helpers/bulkCards';
 import { collectCancelledSymbols, collectDoneSymbols, getCheckCharKind } from 'src/helpers/taskStatus';
 import { t } from 'src/lang/helpers';
+import { readBoardCardMarkdown } from 'src/parsers/sourceDocument';
+import {
+  FOCUS_MODE_OPTIONS,
+  SWIMLANE_GROUP_BY_OPTIONS,
+  normalizeBoardStyle,
+} from 'src/settings/w2Settings';
 
 import { DndScope } from '../dnd/components/Scope';
 import { getBoardModifiers } from '../helpers/boardModifiers';
@@ -25,13 +34,98 @@ import { frontmatterKey } from '../parsers/common';
 import { Icon } from './Icon/Icon';
 import { Lanes } from './Lane/Lane';
 import { LaneForm } from './Lane/LaneForm';
+import { FocusMode, computeFocusVisibility, focusBannerText, normalizeFocusMode } from './Lane/laneVisibility';
+import { SwimlaneMode, normalizeSwimlaneMode } from './Lane/swimlanes';
 import { TableView } from './Table/Table';
-import { CardFilterContext, CardFilterContextProps, KanbanContext, SearchContext } from './context';
+import { NamedCardViewsBar } from './NamedCardViews';
+import { BulkCardSelectionBar, countHiddenSelectedCardIds } from './BulkCardSelection';
+import { BoardColumnNavigation } from './BoardColumnNavigation';
+import { BoardWorkspace, useBoardWorkspace } from './BoardWorkspace';
+import {
+  BulkCardSelectionContext,
+  BulkCardSelectionContextProps,
+  CardFilterContext,
+  CardFilterContextProps,
+  KanbanContext,
+  SearchContext,
+} from './context';
 import { baseClassName, c, useSearchValue } from './helpers';
 import { DataTypes, Item } from './types';
 
 const boardScrollTiggers = [DataTypes.Item, DataTypes.Lane];
 const boardAccepts = [DataTypes.Lane];
+
+interface ActiveCardReveal {
+  blockId?: string;
+  itemId: string;
+  laneId: string;
+  fromWorkspace?: boolean;
+}
+
+type RevealScrollPosition =
+  | { kind: 'element'; element: HTMLElement; left: number; top: number }
+  | { kind: 'window'; win: Window; left: number; top: number };
+
+interface RevealRestoreState {
+  focusElement: HTMLElement | null;
+  scrollPositions: RevealScrollPosition[];
+  scrollCaptured: boolean;
+}
+
+function captureRevealScrollPositions(
+  target: HTMLElement,
+  root: HTMLElement,
+  win: Window
+): RevealScrollPosition[] {
+  const elements = new Set<HTMLElement>();
+  let current: HTMLElement | null = target;
+
+  while (current) {
+    if (current.scrollHeight > current.clientHeight || current.scrollWidth > current.clientWidth) {
+      elements.add(current);
+    }
+    if (current === root) break;
+    current = current.parentElement;
+  }
+
+  current = root.parentElement;
+  while (current) {
+    if (current.scrollHeight > current.clientHeight || current.scrollWidth > current.clientWidth) {
+      elements.add(current);
+    }
+    current = current.parentElement;
+  }
+
+  return [
+    ...Array.from(elements, (element) => ({
+      kind: 'element' as const,
+      element,
+      left: element.scrollLeft,
+      top: element.scrollTop,
+    })),
+    { kind: 'window' as const, win, left: win.scrollX, top: win.scrollY },
+  ];
+}
+
+function restoreRevealScrollPositions(positions: RevealScrollPosition[]) {
+  positions.forEach((position) => {
+    if (position.kind === 'window') {
+      position.win.scrollTo(position.left, position.top);
+    } else if (position.element.isConnected) {
+      position.element.scrollTo(position.left, position.top);
+    }
+  });
+}
+
+function findRevealElement(root: HTMLElement, reveal: ActiveCardReveal): HTMLElement | null {
+  const blockId = reveal.blockId;
+  if (blockId && !reveal.fromWorkspace) {
+    return Array.from(root.querySelectorAll<HTMLElement>('[data-card-block-id]'))
+      .find((element) => element.dataset.cardBlockId === blockId) || null;
+  }
+  return Array.from(root.querySelectorAll<HTMLElement>('[data-item-id]'))
+    .find((element) => element.dataset.itemId === reveal.itemId) || null;
+}
 
 interface KanbanProps {
   stateManager: StateManager;
@@ -57,8 +151,15 @@ function getCSSClass(frontmatter: Record<string, any>): string[] {
 export const Kanban = ({ view, stateManager }: KanbanProps) => {
   const boardData = stateManager.useState();
   const isAnythingDragging = useIsAnythingDragging();
+  const filePath = stateManager.file.path;
+  const configuredFocusMode = normalizeFocusMode(stateManager.useSetting('focus-mode'));
+  const configuredSwimlaneMode = normalizeSwimlaneMode(stateManager.useSetting('swimlane-group-by'));
+  const boardStyle = normalizeBoardStyle(stateManager.useSetting('board-style'));
+  const workflowUi = stateManager.useSetting('board-workflow-ui') === true;
+  const workspace = useBoardWorkspace(filePath, workflowUi);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const boardScrollRootRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>('');
@@ -68,10 +169,114 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
     boardData?.children.length === 0
   );
 
-  const filePath = stateManager.file.path;
+  // W2: фокус-режим. Всё, что здесь хранится, — только в памяти компонента:
+  // ни в `data.json`, ни в файл доски не пишется (D31, D41).
+  const [focusExpandedIds, setFocusExpandedIds] = useState<string[]>([]);
+  const [focusShowAll, setFocusShowAll] = useState(false);
+  const [activeFocusMode, setActiveFocusMode] = useState<FocusMode>(configuredFocusMode);
+  const [activeSwimlaneMode, setActiveSwimlaneMode] = useState<SwimlaneMode>(configuredSwimlaneMode);
+  const [activeNamedViewId, setActiveNamedViewId] = useState<string | null>(null);
+  const [pendingRevealBlockId, setPendingRevealBlockId] = useState<string | null>(null);
+  const [activeReveal, setActiveReveal] = useState<ActiveCardReveal | null>(null);
+  const [bulkSelectionMode, setBulkSelectionMode] = useState(false);
+  const [selectedCardIds, setSelectedCardIds] = useState<Set<string>>(() => new Set());
+  const [hiddenSelectedCount, setHiddenSelectedCount] = useState(0);
+  const [bulkActionBusy, setBulkActionBusy] = useState(false);
+  const bulkActionSequenceRef = useRef(0);
+  const bulkActionInProgressRef = useRef(false);
+  const currentFilePathRef = useRef(filePath);
+  currentFilePathRef.current = filePath;
+  const revealRestoreRef = useRef<RevealRestoreState | null>(null);
+  const revealTimerRef = useRef<number | null>(null);
+  const revealHighlightRef = useRef<HTMLElement | null>(null);
+
   const dateColors = stateManager.useSetting('date-colors');
   const tagColors = stateManager.useSetting('tag-colors');
+  const pinnedLaneNames = stateManager.useSetting('focus-mode-manual-list');
   const boardView = view.useViewState(frontmatterKey);
+  const laneCollapseState = view.useViewState('list-collapse') || [];
+
+  // A new view starts from its configured global/board values. Toolbar changes
+  // are component memory only and are never written to the board or layout.
+  useEffect(() => {
+    setActiveFocusMode(configuredFocusMode);
+    setActiveSwimlaneMode(configuredSwimlaneMode);
+    setFocusExpandedIds([]);
+    setFocusShowAll(false);
+  }, [stateManager, filePath, configuredFocusMode, configuredSwimlaneMode]);
+
+  useEffect(() => {
+    setActiveNamedViewId(null);
+  }, [stateManager, filePath]);
+
+  useEffect(() => {
+    bulkActionSequenceRef.current += 1;
+    bulkActionInProgressRef.current = false;
+    setBulkSelectionMode(false);
+    setSelectedCardIds(new Set());
+    setHiddenSelectedCount(0);
+    setBulkActionBusy(false);
+  }, [stateManager, filePath]);
+
+  const toggleSelectedCard = useCallback((itemId: string) => {
+    setSelectedCardIds((current) => {
+      const next = new Set(current);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  }, []);
+
+  const clearSelectedCards = useCallback(() => {
+    setSelectedCardIds(new Set());
+    setHiddenSelectedCount(0);
+  }, []);
+
+  const changeBulkSelectionMode = useCallback((active: boolean) => {
+    setBulkSelectionMode(active);
+    if (!active) {
+      setSelectedCardIds(new Set());
+      setHiddenSelectedCount(0);
+    }
+  }, []);
+
+  const performBulkAction = useCallback(async (action: BulkCardAction) => {
+    if (bulkActionInProgressRef.current || !selectedCardIds.size) return;
+    bulkActionInProgressRef.current = true;
+    const actionSequence = ++bulkActionSequenceRef.current;
+    const actionFilePath = filePath;
+    const actionFile = view.file;
+    const selectedIds = Array.from(selectedCardIds);
+    setBulkActionBusy(true);
+    try {
+      const changed = await view.plugin.runtime.bulk(actionFile, selectedIds, action);
+      if (
+        actionSequence === bulkActionSequenceRef.current &&
+        currentFilePathRef.current === actionFilePath &&
+        changed
+      ) {
+        setBulkSelectionMode(false);
+        setSelectedCardIds(new Set());
+        setHiddenSelectedCount(0);
+      }
+    } catch (error) {
+      if (
+        actionSequence === bulkActionSequenceRef.current &&
+        currentFilePathRef.current === actionFilePath
+      ) {
+        new Notice(error instanceof Error ? error.message : t('Something went wrong'));
+      }
+    } finally {
+      if (actionSequence === bulkActionSequenceRef.current) {
+        bulkActionInProgressRef.current = false;
+        setBulkActionBusy(false);
+      }
+    }
+  }, [filePath, selectedCardIds, view]);
+
+  const onExpandFocusLane = useCallback((laneId: string) => {
+    setFocusExpandedIds((prev) => (prev.includes(laneId) ? prev : [...prev, laneId]));
+  }, []);
 
   const closeLaneForm = useCallback(() => {
     if (boardData?.children.length > 0) {
@@ -129,6 +334,92 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   }, [view]);
 
   useEffect(() => {
+    const onRevealRequest = (blockId: string) => {
+      view.consumePendingBlockReveal();
+      setPendingRevealBlockId(blockId);
+    };
+
+    view.emitter.on('reveal-card-block', onRevealRequest);
+    const pending = view.consumePendingBlockReveal();
+    if (pending) setPendingRevealBlockId(pending);
+
+    return () => {
+      view.emitter.off('reveal-card-block', onRevealRequest);
+    };
+  }, [view]);
+
+  useEffect(() => {
+    if (!pendingRevealBlockId || !boardData) return;
+
+    const target = findBlockTarget(boardData, pendingRevealBlockId);
+    setPendingRevealBlockId(null);
+
+    if (target.status === 'archived') {
+      setActiveReveal(null);
+      new Notice(t('The linked card is in the archive.'));
+      return;
+    }
+    if (target.status === 'missing') {
+      setActiveReveal(null);
+      new Notice(t('The linked card was not found.'));
+      return;
+    }
+
+    if (!revealRestoreRef.current) {
+      const win = view.getWindow();
+      const activeElement = win.document.activeElement;
+      const focusElement =
+        activeElement instanceof win.HTMLElement && rootRef.current?.contains(activeElement)
+          ? activeElement
+          : null;
+      revealRestoreRef.current = {
+        focusElement,
+        scrollPositions: [],
+        scrollCaptured: false,
+      };
+    }
+
+    setActiveReveal({
+      blockId: target.blockId,
+      itemId: target.itemId,
+      laneId: target.laneId,
+    });
+  }, [pendingRevealBlockId, boardData, view]);
+
+  const workspaceItems = useMemo(() => workflowUi && boardData
+    ? boardData.children.reduce<{ item: Item; laneTitle: string }[]>((items, lane) => {
+      for (const item of lane.children) items.push({ item, laneTitle: lane.data.title });
+      return items;
+    }, [])
+    : [], [workflowUi, boardData]);
+
+  const getWorkspaceSource = useCallback(async (item: Item) => {
+    const file = stateManager.file;
+    const markdown = await stateManager.app.vault.read(file);
+    const present = stateManager.state?.children.some((lane) => lane.children.some(({ id }) => id === item.id));
+    return {
+      path: file.path,
+      rawMarkdown: present ? readBoardCardMarkdown(stateManager.state, item, markdown) : null,
+      sourceLink: stateManager.app.fileManager.generateMarkdownLink(
+        file, '', item.data.blockId ? '#^' + item.data.blockId : undefined
+      ),
+    };
+  }, [stateManager]);
+
+  const returnToWorkspaceCard = useCallback((itemId: string) => {
+    const lane = stateManager.state?.children.find((entry) => entry.children.some((item) => item.id === itemId));
+    if (!lane) {
+      new Notice(t('Card no longer available'));
+      return;
+    }
+    setActiveReveal({ itemId, laneId: lane.id, fromWorkspace: true });
+  }, [stateManager]);
+
+  useEffect(() => {
+    if (!workflowUi) setActiveReveal((current) => current?.fromWorkspace ? null : current);
+  }, [workflowUi]);
+
+  useEffect(() => {
     if (isSearching) {
       searchRef.current?.focus();
     }
@@ -152,6 +443,90 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
     };
   }, [searchQuery, view]);
 
+  useEffect(() => {
+    const win = view.getWindow();
+
+    if (revealTimerRef.current !== null) {
+      win.clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+
+    if (!activeReveal) {
+      revealHighlightRef.current?.classList.remove('kanban-w2-reveal-highlight');
+      revealHighlightRef.current = null;
+
+      const restore = revealRestoreRef.current;
+      revealRestoreRef.current = null;
+      if (restore) {
+        restoreRevealScrollPositions(restore.scrollPositions);
+        if (restore.focusElement?.isConnected) {
+          restore.focusElement.focus({ preventScroll: true });
+        }
+      }
+      return;
+    }
+
+    let attempts = 0;
+    let animationFrame = 0;
+    let timeoutId: number | null = null;
+    let cancelled = false;
+
+    const showTarget = () => {
+      if (cancelled) return;
+      const root = rootRef.current;
+      const target = root ? findRevealElement(root, activeReveal) : null;
+      if (!root || !target) {
+        attempts += 1;
+        if (attempts < 12) {
+          animationFrame = win.requestAnimationFrame(showTarget);
+          return;
+        }
+
+        new Notice(t(activeReveal.fromWorkspace ? 'Card no longer available' : 'The linked card could not be shown.'));
+        setActiveReveal((current) => current === activeReveal ? null : current);
+        return;
+      }
+
+      const restore = revealRestoreRef.current || {
+        focusElement: null,
+        scrollPositions: [],
+        scrollCaptured: false,
+      };
+      if (!restore.scrollCaptured) {
+        restore.scrollPositions = captureRevealScrollPositions(target, root, win);
+        restore.scrollCaptured = true;
+        revealRestoreRef.current = restore;
+      }
+
+      if (revealHighlightRef.current && revealHighlightRef.current !== target) {
+        revealHighlightRef.current.classList.remove('kanban-w2-reveal-highlight');
+      }
+
+      target.scrollIntoView({
+        behavior: win.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        block: 'center',
+        inline: 'nearest',
+      });
+      target.focus({ preventScroll: true });
+      target.classList.add('kanban-w2-reveal-highlight');
+      revealHighlightRef.current = target;
+
+      timeoutId = win.setTimeout(() => {
+        setActiveReveal((current) => current === activeReveal ? null : current);
+      }, 8000);
+      revealTimerRef.current = timeoutId;
+    };
+
+    animationFrame = win.requestAnimationFrame(showTarget);
+
+    return () => {
+      cancelled = true;
+      win.cancelAnimationFrame(animationFrame);
+      if (timeoutId !== null) win.clearTimeout(timeoutId);
+      if (revealTimerRef.current === timeoutId) revealTimerRef.current = null;
+    };
+  }, [activeReveal, boardData, boardView, view]);
+
   // K08: политика лимита архива живёт в appendAndLimitArchive и применяется в
   // момент архивирования. Отдельная «тихая» подрезка при каждом рендере доски
   // удалена: она конкурировала с добавлением пакета и могла удалить только что
@@ -167,8 +542,10 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
       stateManager,
       boardModifiers,
       filePath,
+      workflowUi,
+      openCardDetails: workflowUi ? workspace.open : undefined,
     };
-  }, [view, stateManager, boardModifiers, filePath, dateColors, tagColors]);
+  }, [view, stateManager, boardModifiers, filePath, dateColors, tagColors, workflowUi, workspace.open]);
 
   const html5DragHandlers = createHTMLDndHandlers(stateManager);
 
@@ -197,8 +574,45 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
 
   const axis = boardView === 'list' ? 'vertical' : 'horizontal';
 
+  // W2: какие колонки показывать/сворачивать. Считается только из данных доски
+  // и памяти компонента — файл доски не читается и не пишется (D31, D41).
+  const focusVisibility = useMemo(
+    () => {
+      const taskSettings = (stateManager.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings?.statusSettings ?? null;
+      const done = collectDoneSymbols(taskSettings);
+      const cancelled = collectCancelledSymbols(taskSettings);
+      const pinnedNames = new Set(Array.isArray(pinnedLaneNames) ? pinnedLaneNames.map(name => name.trim().toLocaleLowerCase()) : []);
+      const pinnedIds = boardData.children.filter(lane => pinnedNames.has(lane.data.title.trim().toLocaleLowerCase())).map(lane => lane.id);
+      return computeFocusVisibility(
+        boardData.children.map((lane) => ({
+          id: lane.id,
+          cards: lane.children.map((item) => ({
+            checked: item.data.checked,
+            checkChar: item.data.checkChar,
+            completed: getCheckCharKind(item.data.checkChar, done, cancelled) !== 'open',
+            dateISO: item.data.metadata.date
+              ? item.data.metadata.date.format('YYYY-MM-DD')
+              : null,
+          })),
+        })),
+        activeFocusMode,
+        [...focusExpandedIds, ...pinnedIds, ...(activeReveal ? [activeReveal.laneId] : [])],
+        focusShowAll
+      );
+    },
+    [boardData, activeFocusMode, focusExpandedIds, focusShowAll, pinnedLaneNames, activeReveal?.laneId, stateManager]
+  );
+
   // ---------- B6.4: сохранённые фильтры-пресеты ----------
   const [cardFilter, setCardFilter] = useState<CardFilterState>(() => view.getCardFilter());
+
+  const namedViews = useMemo(
+    () => resolveNamedCardViews(
+      view.plugin.settings['kanban-saved-views'],
+      boardData?.data?.settings?.['kanban-saved-views']
+    ),
+    [boardData, stateManager, view]
+  );
 
   useEffect(() => {
     const handler = (next: CardFilterState) => setCardFilter(next);
@@ -228,20 +642,38 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
       status: getCheckCharKind(item.data.checkChar, doneSymbols, cancelledSymbols),
     });
 
-    const isActive = isCardFilterActive(cardFilter);
-    const matches = (item: Item) => !isActive || matchesCardFilter(cardFilter, toCard(item), todayISO);
-    const visibleCards = isActive ? cards.filter(matches).length : cards.length;
+    const filterIsActive = isCardFilterActive(cardFilter);
+    const activeNamedView = activeNamedViewId
+      ? namedViews.find((candidate) => candidate.id === activeNamedViewId) || null
+      : null;
+    const activeNamedViewDefinition = activeNamedView?.valid ? activeNamedView.definition : null;
+    const isActive = filterIsActive || activeNamedViewId !== null;
+    const matches = (item: Item) => {
+      if (activeNamedViewId !== null && !activeNamedViewDefinition) return false;
+      const card = toCard(item);
+      return (
+        (!filterIsActive || matchesCardFilter(cardFilter, card, todayISO)) &&
+        (activeNamedViewId === null || matchesNamedCardView(activeNamedViewDefinition, card, todayISO))
+      );
+    };
+    const visibleCards = cards.filter(matches).length;
 
     return {
       filter: cardFilter,
+      filterIsActive,
       isActive,
       tags: collectFilterTags(cards.map(toCard)),
       totalCards: cards.length,
       visibleCards,
       matches,
       setFilter: (next: CardFilterState) => view.setCardFilter(next),
+      namedViews,
+      activeNamedViewId,
+      activeNamedView,
+      setActiveNamedViewId,
+      revealedItemId: activeReveal?.itemId || null,
     };
-  }, [boardData, cardFilter, stateManager, view]);
+  }, [boardData, cardFilter, activeNamedViewId, namedViews, activeReveal?.itemId, stateManager, view]);
 
   const searchValue = useSearchValue(
     boardData,
@@ -251,17 +683,104 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
     setIsSearching
   );
 
+  const bulkSelectionContextValue = useMemo<BulkCardSelectionContextProps>(() => ({
+    active: bulkSelectionMode,
+    selectedIds: selectedCardIds,
+    toggle: toggleSelectedCard,
+  }), [bulkSelectionMode, selectedCardIds, toggleSelectedCard]);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    const visibleIds = new Set(
+      Array.from(root?.querySelectorAll<HTMLElement>('[data-item-id]') || [])
+        .map((element) => element.dataset.itemId)
+        .filter((itemId): itemId is string => !!itemId)
+    );
+    const nextHidden = countHiddenSelectedCardIds(selectedCardIds, visibleIds);
+    setHiddenSelectedCount((current) => current === nextHidden ? current : nextHidden);
+  }, [
+    selectedCardIds,
+    boardData,
+    boardView,
+    laneCollapseState,
+    activeNamedViewId,
+    activeFocusMode,
+    focusExpandedIds,
+    focusShowAll,
+    activeSwimlaneMode,
+    searchQuery,
+    debouncedSearchQuery,
+    searchValue,
+    cardFilterValue,
+    activeReveal,
+  ]);
+
+  const compact = boardStyle !== 'classic' || workflowUi;
+  const workspaceSessionOpen = workflowUi && workspace.isOpen && workspace.view !== 'details';
+  const filterBar = boardView !== 'table' && <CardFilterBar compact={compact} />;
+  const displayBar = boardView !== 'table' && (
+    <BoardViewModeBar
+      compact={compact}
+      focusMode={activeFocusMode}
+      swimlaneMode={activeSwimlaneMode}
+      onFocusModeChange={(mode) => {
+        setActiveFocusMode(mode);
+        setFocusExpandedIds([]);
+        setFocusShowAll(false);
+      }}
+      onSwimlaneModeChange={setActiveSwimlaneMode}
+    />
+  );
+  const namedViewsBar = <NamedCardViewsBar view={view} stateManager={stateManager} compact={compact} />;
+  const boardContent = boardView === 'table' ? (
+    <TableView boardData={boardData} stateManager={stateManager} />
+  ) : (
+    <ScrollContainer
+      id={view.id}
+      className={classcat([
+        c('board'),
+        {
+          [c('horizontal')]: boardView !== 'list',
+          [c('vertical')]: boardView === 'list',
+          'is-adding-lane': isLaneFormVisible,
+        },
+      ])}
+      triggerTypes={boardScrollTiggers}
+    >
+      <div>
+        <Sortable axis={axis}>
+          <Lanes
+            lanes={boardData.children}
+            collapseDir={axis}
+            focusVisibility={focusVisibility}
+            swimlaneMode={activeSwimlaneMode}
+            onExpandFocusLane={onExpandFocusLane}
+            revealedItemId={activeReveal?.itemId}
+          />
+          <SortPlaceholder
+            accepts={boardAccepts}
+            className={c('lane-placeholder')}
+            index={boardData.children.length}
+          />
+        </Sortable>
+      </div>
+    </ScrollContainer>
+  );
+
   return (
     <DndScope id={view.id}>
       <KanbanContext.Provider value={kanbanContext}>
         <CardFilterContext.Provider value={cardFilterValue}>
           <SearchContext.Provider value={searchValue}>
+            <BulkCardSelectionContext.Provider value={bulkSelectionContextValue}>
           <div
             ref={rootRef}
             className={classcat([
               baseClassName,
               {
                 'something-is-dragging': isAnythingDragging,
+                [`kanban-plugin--board-style-${boardStyle}`]: boardStyle !== 'classic',
+                'kanban-plugin--workflow-ui': workflowUi,
               },
               ...getCSSClass(boardData.data.frontmatter),
             ])}
@@ -271,7 +790,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
               <LaneForm onNewLane={onNewLane} closeLaneForm={closeLaneForm} />
             )}
             {isSearching && (
-              <div className={c('search-wrapper')}>
+              <div className={c('search-wrapper')} hidden={workspaceSessionOpen}>
                 <input
                   ref={searchRef}
                   value={searchQuery}
@@ -303,35 +822,103 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
                 </a>
               </div>
             )}
-            {boardView !== 'table' && <CardFilterBar />}
-            {boardView === 'table' ? (
-              <TableView boardData={boardData} stateManager={stateManager} />
-            ) : (
-              <ScrollContainer
-                id={view.id}
-                className={classcat([
-                  c('board'),
-                  {
-                    [c('horizontal')]: boardView !== 'list',
-                    [c('vertical')]: boardView === 'list',
-                    'is-adding-lane': isLaneFormVisible,
-                  },
-                ])}
-                triggerTypes={boardScrollTiggers}
-              >
-                <div>
-                  <Sortable axis={axis}>
-                    <Lanes lanes={boardData.children} collapseDir={axis} />
-                    <SortPlaceholder
-                      accepts={boardAccepts}
-                      className={c('lane-placeholder')}
-                      index={boardData.children.length}
-                    />
-                  </Sortable>
-                </div>
-              </ScrollContainer>
+            <div className={c('board-controls')} role="group" aria-label={t('Board controls')} hidden={workspaceSessionOpen}>
+              {workflowUi ? (
+                <>
+                  <div className={c('workflow-controls-group')} role="group" aria-label={t('Board selection')}>
+                    <span className={c('workflow-controls-label')}>{t('Selection')}</span>
+                    {filterBar}
+                    {namedViewsBar}
+                  </div>
+                  {displayBar && (
+                    <div className={c('workflow-controls-group')} role="group" aria-label={t('Board display')}>
+                      <span className={c('workflow-controls-label')}>{t('Display')}</span>
+                      {displayBar}
+                    </div>
+                  )}
+                </>
+              ) : <>{filterBar}{displayBar}{namedViewsBar}</>}
+              <BulkCardSelectionBar
+                compact={compact}
+                active={bulkSelectionMode}
+                selectedCount={selectedCardIds.size}
+                hiddenSelectedCount={hiddenSelectedCount}
+                lanes={boardData.children}
+                busy={bulkActionBusy}
+                onModeChange={changeBulkSelectionMode}
+                onClear={clearSelectedCards}
+                onAction={(action) => { void performBulkAction(action); }}
+              />
+              {workflowUi && (
+                <button
+                  type="button"
+                  className={c('workspace-discussion-toggle')}
+                  aria-pressed={workspace.isOpen && workspace.view === 'discussion'}
+                  onClick={workspace.openDiscussion}
+                >
+                  {t(workspace.agendaCount && !workspace.isOpen ? 'Continue discussion' : 'Discussion')}
+                  {workspace.agendaCount > 0 && <span className={c('workspace-agenda-count')}>{workspace.agendaCount}</span>}
+                </button>
+              )}
+            </div>
+            {activeReveal && !workspaceSessionOpen && (
+              <div className="kanban-w2-reveal-banner" role="status">
+                <span>{t(activeReveal.fromWorkspace ? 'Showing agenda card temporarily' : 'Showing linked card temporarily')}</span>
+                <button type="button" onClick={() => setActiveReveal(null)}>
+                  {t('Finish temporary reveal')}
+                </button>
+              </div>
             )}
+            {focusVisibility.banner && !workspaceSessionOpen && (
+              <div className="kanban-w2-focus-banner">
+                <span>{focusBannerText(focusVisibility, t('Shown {shown} of {total} lanes'))}</span>
+                {focusVisibility.hiddenCount > 0 && (
+                  <button
+                    type="button"
+                    className="kanban-w2-focus-show-all"
+                    onClick={() => setFocusShowAll(true)}
+                  >
+                    {t('Show all lanes')}
+                  </button>
+                )}
+                {focusShowAll && (
+                  <button
+                    type="button"
+                    className="kanban-w2-focus-hide-empty"
+                    onClick={() => {
+                      setFocusShowAll(false);
+                      setFocusExpandedIds([]);
+                    }}
+                  >
+                    {t('Hide inactive lanes')}
+                  </button>
+                )}
+              </div>
+            )}
+            {workflowUi ? (
+              <div className={classcat([
+                c('workspace-layout'),
+                {
+                  [c('workspace-open')]: workspace.isOpen,
+                  [c('workspace-session-open')]: workspaceSessionOpen,
+                },
+              ])}>
+                <div className={c('workspace-board')} ref={boardScrollRootRef}>
+                  {boardView !== 'table' && boardView !== 'list' && (
+                    <BoardColumnNavigation scrollRootRef={boardScrollRootRef} />
+                  )}
+                  {boardContent}
+                </div>
+                <BoardWorkspace
+                  workspace={workspace}
+                  items={workspaceItems}
+                  getSource={getWorkspaceSource}
+                  onReturnToCard={returnToWorkspaceCard}
+                />
+              </div>
+            ) : boardContent}
           </div>
+            </BulkCardSelectionContext.Provider>
           </SearchContext.Provider>
         </CardFilterContext.Provider>
       </KanbanContext.Provider>
@@ -339,16 +926,57 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   );
 };
 
+export interface BoardViewModeBarProps {
+  compact?: boolean;
+  focusMode: FocusMode;
+  swimlaneMode: SwimlaneMode;
+  onFocusModeChange: (mode: FocusMode) => void;
+  onSwimlaneModeChange: (mode: SwimlaneMode) => void;
+}
+
+/** Transient per-view controls; durable defaults remain in the Settings panel. */
+export const BoardViewModeBar = ({
+  compact = false,
+  focusMode,
+  swimlaneMode,
+  onFocusModeChange,
+  onSwimlaneModeChange,
+}: BoardViewModeBarProps) => (
+  <div className={c('card-filters')} role="toolbar" aria-label={t('Board display')}>
+    <select
+      className={c('card-filter-preset')}
+      aria-label={t('Focus mode')}
+      value={focusMode}
+      onChange={(e) => onFocusModeChange(normalizeFocusMode((e.target as HTMLSelectElement).value))}
+    >
+      {FOCUS_MODE_OPTIONS.map((option) => (
+        <option key={option.value} value={option.value}>{compact && option.value === 'off' ? t('Focus: off') : t(option.labelKey)}</option>
+      ))}
+    </select>
+    <select
+      className={c('card-filter-value')}
+      aria-label={t('Group cards within a lane')}
+      value={swimlaneMode}
+      onChange={(e) => onSwimlaneModeChange(normalizeSwimlaneMode((e.target as HTMLSelectElement).value))}
+    >
+      {SWIMLANE_GROUP_BY_OPTIONS.map((option) => (
+        <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
+      ))}
+    </select>
+  </div>
+);
+
 /**
  * B6.4: панель сохранённых фильтров. Обычные `<select>` — их можно пройти
  * клавиатурой и прочитать скринридером, и они не создают скрытых действий.
  */
-const CardFilterBar = () => {
+const CardFilterBar = ({ compact = false }: { compact?: boolean }) => {
   const cardFilter = useContext(CardFilterContext);
+  const workflowUi = useContext(KanbanContext)?.workflowUi === true;
 
   if (!cardFilter) return null;
 
-  const { filter, tags, isActive, totalCards, visibleCards, setFilter } = cardFilter;
+  const { filter, tags, filterIsActive, totalCards, visibleCards, setFilter } = cardFilter;
 
   const onPresetChange = (preset: string) => {
     switch (preset) {
@@ -375,7 +1003,7 @@ const CardFilterBar = () => {
         value={filter.preset}
         onChange={(e) => onPresetChange((e.target as HTMLSelectElement).value)}
       >
-        <option value="none">{t('All cards')}</option>
+        <option value="none">{compact && !workflowUi ? t('Filter: all cards') : t('All cards')}</option>
         <option value="today">{t('Today')}</option>
         <option value="overdue">{t('Overdue')}</option>
         <option value="tag">{t('Tag')}</option>
@@ -418,7 +1046,7 @@ const CardFilterBar = () => {
         </select>
       )}
 
-      {isActive && (
+      {filterIsActive && (
         <>
           <span className={c('card-filter-count')} aria-live="polite">
             {`${visibleCards}/${totalCards}`}

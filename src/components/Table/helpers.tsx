@@ -156,7 +156,8 @@ export function useTableColumns(boardData: Board, stateManager: StateManager) {
   const moveDates = stateManager.useSetting('move-dates');
   const moveTags = stateManager.useSetting('move-tags');
   const moveInlineMetadata = stateManager.useSetting('inline-metadata-position') !== 'body';
-  const moveTaskMetadata = stateManager.useSetting('move-task-metadata');
+  const workflowUi = stateManager.useSetting('board-workflow-ui') === true;
+  const moveTaskMetadata = stateManager.useSetting('move-task-metadata') || workflowUi;
   const tableSizing = stateManager.useSetting('table-sizing') || {};
 
   const desc = useRef<boolean>(false);

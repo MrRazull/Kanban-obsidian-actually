@@ -8,8 +8,10 @@ import { useContext } from 'preact/hooks';
 import { KanbanView } from 'src/KanbanView';
 import { DndManagerContext, EntityManagerContext } from 'src/dnd/components/context';
 import { PromiseCapability } from 'src/helpers/util';
+import { normalizeBoardStyle } from 'src/settings/w2Settings';
 
 import { applyCheckboxIndexes } from '../../helpers/renderMarkdown';
+import { wrapRenderedDateTokens } from '../../helpers/renderDateTokens';
 import { IntersectionObserverContext, KanbanContext, SortContext } from '../context';
 import { c, useGetDateColorFn, useGetTagColorFn } from '../helpers';
 import { DateColor, TagColor } from '../types';
@@ -133,6 +135,7 @@ export class BasicMarkdownRenderer extends Component {
 
     this.resolveLinks();
     applyCheckboxIndexes(containerEl);
+    wrapRenderedDateTokens(containerEl, this.markdown);
 
     this.observer = new ResizeObserver((entries) => {
       if (!entries.length) return;
@@ -363,7 +366,10 @@ export const MarkdownRenderer = memo(function MarkdownPreviewRenderer({
     if (!preview) return;
     preview.mark.unmark();
     if (searchQuery && searchQuery.trim()) {
-      preview.mark.mark(searchQuery);
+      // Neutral date spans must not split a contiguous search highlight.
+      preview.mark.mark(searchQuery, {
+        acrossElements: !!preview.containerEl.querySelector('.kanban-w2-date-token'),
+      });
     }
   }, [searchQuery]);
 
@@ -400,7 +406,8 @@ export const MarkdownClonedPreviewRenderer = memo(function MarkdownClonedPreview
   className,
   ...divProps
 }: MarkdownRendererProps) {
-  const { view } = useContext(KanbanContext);
+  const { view, stateManager } = useContext(KanbanContext);
+  const boardStyle = normalizeBoardStyle(stateManager.getSetting('board-style'));
   const elRef = useRef<HTMLDivElement>();
   const preview = view.previewCache.get(entityId);
 
@@ -422,6 +429,7 @@ export const MarkdownClonedPreviewRenderer = memo(function MarkdownClonedPreview
         }
       }}
       className={classcat([c('markdown-preview-wrapper'), className])}
+      data-kanban-board-style={boardStyle}
       {...divProps}
     />
   );

@@ -70,7 +70,9 @@ export function maybeCompleteForMove(
 
     itemStrings.forEach((str, i) => {
       if (i === thisIndex) {
-        next = destinationStateManager.getNewItem(str, checkChars[i]);
+        next = destinationStateManager.parser.newItem(str, checkChars[i]);
+        next.id = item.id;
+        next.data.blockId = item.data.blockId;
       } else {
         replacement = destinationStateManager.getNewItem(str, checkChars[i]);
       }

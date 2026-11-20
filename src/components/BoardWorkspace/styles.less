@@ -1,0 +1,746 @@
+.kanban-plugin--workflow-ui {
+  container-type: inline-size;
+  container-name: kanban-workspace-view;
+}
+
+.kanban-plugin__workspace-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1 1 0;
+  grid-template-rows: minmax(0, 1fr);
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.kanban-plugin__workspace-layout.kanban-plugin__workspace-open,
+.kanban-plugin__workspace-layout.kanban-plugin--workspace-open {
+  grid-template-columns: minmax(0, 1fr) minmax(19rem, min(38cqi, 36rem));
+}
+
+.kanban-plugin__workspace-layout.kanban-plugin__workspace-session-open {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.kanban-plugin__workspace-layout.kanban-plugin__workspace-session-open > .kanban-plugin__workspace-board {
+  display: none;
+}
+
+.kanban-plugin__workspace-board {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.kanban-plugin__workspace-board > .kanban-workflow-column-navigation {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.kanban-plugin__workspace-board > .kanban-plugin__board {
+  flex: 1 1 0;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.kanban-plugin__workspace-layout:not(.kanban-plugin__workspace-open):not(.kanban-plugin--workspace-open)
+  > .kanban-plugin__workspace-pane {
+  display: none;
+}
+
+.kanban-plugin__workspace-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  color: var(--text-normal);
+  background: var(--background-primary);
+  border-inline-start: 1px solid var(--background-modifier-border);
+}
+
+.kanban-plugin__workspace-layout.kanban-plugin__workspace-session-open > .kanban-plugin__workspace-pane {
+  padding-block-end: calc(var(--status-bar-height, 1.5rem) + 0.5rem);
+}
+
+.kanban-plugin__workspace-pane,
+.kanban-plugin__workspace-pane * {
+  box-sizing: border-box;
+}
+
+.kanban-plugin__workspace-pane :is(button, input, textarea) {
+  color: inherit;
+  font: inherit;
+}
+
+.kanban-plugin__workspace-pane :is(button, summary, input, textarea):focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
+
+.kanban-plugin__workspace-pane button {
+  min-height: 2rem;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  cursor: pointer;
+}
+
+.kanban-plugin__workspace-pane button:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
+}
+
+.kanban-plugin__workspace-pane button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.kanban-plugin__workspace-header,
+.kanban-plugin__workspace-tabs,
+.kanban-plugin__workspace-detail-topline,
+.kanban-plugin__workspace-actions,
+.kanban-plugin__workspace-session-bar,
+.kanban-plugin__workspace-session-actions,
+.kanban-plugin__workspace-agenda-head,
+.kanban-plugin__workspace-agenda-row,
+.kanban-plugin__workspace-topic-topline,
+.kanban-plugin__workspace-topic-footer,
+.kanban-plugin__workspace-summary-head {
+  display: flex;
+  align-items: center;
+}
+
+.kanban-plugin__workspace-header {
+  flex: none;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  padding: 0.65rem 0.85rem;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.kanban-plugin__workspace-eyebrow {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-heading {
+  margin: 0;
+  font-size: var(--font-ui-medium);
+  font-weight: 600;
+}
+
+.kanban-plugin__workspace-heading:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
+
+.kanban-plugin__workspace-tabs {
+  gap: 0.2rem;
+  padding: 0.2rem;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.kanban-plugin__workspace-tabs button {
+  min-height: 1.85rem;
+  padding-inline: 0.55rem;
+  border-color: transparent;
+  background: transparent;
+  font-size: var(--font-ui-smaller);
+}
+
+.kanban-plugin__workspace-tabs button[aria-pressed='true'] {
+  border-color: var(--background-modifier-border);
+  background: var(--background-primary);
+  font-weight: 600;
+}
+
+.kanban-plugin__workspace-count,
+.kanban-plugin__workspace-agenda-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  min-height: 1.25rem;
+  margin-inline-start: 0.15rem;
+  border-radius: var(--radius-s);
+  color: var(--text-accent);
+  background: var(--background-modifier-hover);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
+.kanban-plugin__workspace-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.kanban-plugin__workspace-details,
+.kanban-plugin__workspace-summary {
+  padding: 0.9rem 1rem 1.1rem;
+}
+
+.kanban-plugin__workspace-detail-topline,
+.kanban-plugin__workspace-topic-topline,
+.kanban-plugin__workspace-summary-head {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.kanban-plugin__workspace-quiet {
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--text-muted) !important;
+}
+
+.kanban-plugin__workspace-quiet:hover:not(:disabled) {
+  color: var(--text-normal) !important;
+}
+
+.kanban-plugin__workspace-card-title {
+  margin: 0.45rem 0 0.25rem;
+  font-size: var(--h2-size);
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-card-title > .markdown-preview-view,
+.kanban-plugin__workspace-description > .markdown-preview-view,
+.kanban-plugin__workspace-source-link > .markdown-preview-view,
+.kanban-plugin__workspace-subtask-content > .markdown-preview-view {
+  padding: 0;
+  background: transparent;
+}
+
+.kanban-plugin__workspace-card-title .markdown-preview-view > :first-child,
+.kanban-plugin__workspace-description .markdown-preview-view > :first-child,
+.kanban-plugin__workspace-subtask-content .markdown-preview-view > :first-child {
+  margin-top: 0;
+}
+
+.kanban-plugin__workspace-card-title .markdown-preview-view > :last-child,
+.kanban-plugin__workspace-description .markdown-preview-view > :last-child,
+.kanban-plugin__workspace-subtask-content .markdown-preview-view > :last-child {
+  margin-bottom: 0;
+}
+
+.kanban-plugin__workspace-description {
+  margin: 0.4rem 0 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-dates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(5.3rem, 1fr));
+  gap: 0.35rem;
+  margin: 0.8rem 0;
+}
+
+.kanban-plugin__workspace-dates > div {
+  min-width: 0;
+  padding: 0.4rem 0.5rem;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+}
+
+.kanban-plugin__workspace-dates dt {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.kanban-plugin__workspace-dates dd {
+  margin: 0.12rem 0 0;
+  font-size: var(--font-ui-small);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-repeat {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.kanban-plugin__workspace-subtasks {
+  margin: 0.75rem 0 0.9rem;
+}
+
+.kanban-plugin__workspace-subtasks h3,
+.kanban-plugin__workspace-agenda-head h3,
+.kanban-plugin__workspace-summary-head h3 {
+  margin: 0;
+  font-size: var(--font-ui-small);
+  font-weight: 600;
+}
+
+.kanban-plugin__workspace-subtasks ul {
+  list-style: none;
+  margin: 0.3rem 0 0;
+  padding: 0;
+}
+
+.kanban-plugin__workspace-subtasks li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.32rem 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-task-mark {
+  flex: none;
+  min-width: 1rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.kanban-plugin__workspace-task-mark.is-done {
+  color: var(--color-green);
+}
+
+.kanban-plugin__workspace-task-mark.is-cancelled {
+  color: var(--text-faint);
+}
+
+.kanban-plugin__workspace-subtask-content {
+  min-width: 0;
+}
+
+.kanban-plugin__workspace-subtask-content small {
+  display: block;
+  margin-top: 0.1rem;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.kanban-plugin__workspace-actions {
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.7rem 0;
+}
+
+.kanban-plugin__workspace-pane .kanban-plugin__workspace-primary {
+  border-color: transparent;
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+  font-weight: 600;
+}
+
+.kanban-plugin__workspace-pane .kanban-plugin__workspace-primary:hover:not(:disabled) {
+  background: var(--interactive-accent-hover);
+}
+
+.kanban-plugin__workspace-source {
+  margin-top: 0.75rem;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.kanban-plugin__workspace-source summary {
+  width: fit-content;
+  cursor: pointer;
+  text-underline-offset: 0.15em;
+}
+
+.kanban-plugin__workspace-source-link {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.45rem;
+}
+
+.kanban-plugin__workspace-source-path {
+  margin: 0.35rem 0;
+  font-size: var(--font-ui-smaller);
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-source pre,
+.kanban-plugin__workspace-markdown {
+  width: 100%;
+  max-width: 100%;
+  margin: 0.35rem 0 0;
+  padding: 0.55rem;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-family: var(--font-monospace);
+  font-size: var(--font-smaller);
+  line-height: var(--line-height-normal);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: vertical;
+}
+
+.kanban-plugin__workspace-discussion {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.kanban-plugin__workspace-session-bar {
+  flex: none;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-small);
+}
+
+.kanban-plugin__workspace-session-actions {
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.kanban-plugin__workspace-deferred-count {
+  margin-inline-start: 0.25rem;
+  color: var(--text-muted);
+  font-weight: normal;
+}
+
+.kanban-plugin__workspace-discussion-grid {
+  display: grid;
+  grid-template-columns: minmax(12rem, 31%) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.kanban-plugin__workspace-agenda {
+  min-width: 0;
+  min-height: 0;
+  padding: 0.65rem;
+  overflow: auto;
+  background: var(--background-secondary);
+  border-inline-end: 1px solid var(--background-modifier-border);
+}
+
+.kanban-plugin__workspace-agenda-head {
+  justify-content: space-between;
+  gap: 0.35rem;
+  margin-bottom: 0.4rem;
+}
+
+.kanban-plugin__workspace-agenda-head button {
+  min-height: 1.7rem;
+  padding: 0.18rem 0.4rem;
+  font-size: var(--font-ui-smaller);
+}
+
+.kanban-plugin__workspace-agenda ol {
+  display: grid;
+  gap: 0.35rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.kanban-plugin__workspace-agenda-row {
+  align-items: flex-start;
+  gap: 0.2rem;
+}
+
+.kanban-plugin__workspace-agenda-row > button[data-workspace-action='select-agenda-item'] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0.45rem;
+  flex: 1;
+  min-width: 0;
+  height: auto !important;
+  min-height: 2.6rem;
+  padding: 0.45rem;
+  line-height: 1.35;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-agenda-row > button[aria-current='step'] {
+  border-color: var(--interactive-accent);
+  background: var(--background-modifier-hover);
+}
+
+.kanban-plugin__workspace-agenda-number {
+  min-width: 1.2rem;
+  min-height: 1.2rem;
+  margin: 0;
+}
+
+.kanban-plugin__workspace-agenda-copy,
+.kanban-plugin__workspace-agenda-title {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-agenda-title {
+  font-size: var(--font-ui-small);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-agenda-copy small {
+  display: block;
+  margin-top: 0.16rem;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.kanban-plugin__workspace-agenda-copy small.is-discussed {
+  color: var(--color-green);
+}
+
+.kanban-plugin__workspace-agenda-copy small.is-deferred {
+  color: var(--color-orange);
+}
+
+.kanban-plugin__workspace-agenda-copy small.is-missing {
+  color: var(--text-faint);
+}
+
+.kanban-plugin__workspace-agenda-copy .kanban-plugin__workspace-draft-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--text-faint);
+}
+
+.kanban-plugin__workspace-order-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.kanban-plugin__workspace-order-actions button {
+  min-width: 1.7rem;
+  min-height: 1.55rem;
+  padding: 0;
+  line-height: 1;
+}
+
+.kanban-plugin__workspace-agenda-remove {
+  flex: none;
+  min-width: 1.7rem;
+  padding: 0 !important;
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--text-muted) !important;
+  font-size: var(--font-ui-medium);
+}
+
+.kanban-plugin__workspace-agenda-remove:hover:not(:disabled) {
+  color: var(--text-error) !important;
+}
+
+.kanban-plugin__workspace-topic {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.kanban-plugin__workspace-topic-topline {
+  flex: none;
+  padding: 0.55rem 0.8rem 0.25rem;
+}
+
+.kanban-plugin__workspace-topic-content {
+  flex: 1;
+  min-height: 0;
+  padding: 0.35rem 0.8rem 0.75rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.kanban-plugin__workspace-topic-content h3,
+.kanban-plugin__workspace-unresolved h3 {
+  margin: 0.25rem 0 0.3rem;
+  font-size: var(--h2-size);
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-notes {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+}
+
+.kanban-plugin__workspace-notes label {
+  display: grid;
+  gap: 0.2rem;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.kanban-plugin__workspace-notes :is(input, textarea) {
+  width: 100%;
+  min-height: 2rem;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  resize: vertical;
+}
+
+.kanban-plugin__workspace-topic-footer {
+  flex: none;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.5rem 0.8rem;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.kanban-plugin__workspace-topic-footer > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.kanban-plugin__workspace-topic-footer button.is-active {
+  border-color: var(--interactive-accent);
+  background: var(--background-modifier-hover);
+}
+
+.kanban-plugin__workspace-summary {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.kanban-plugin__workspace-summary-head {
+  justify-content: flex-start;
+  gap: 0.7rem;
+}
+
+.kanban-plugin__workspace-summary-head h3 {
+  font-size: var(--h3-size);
+}
+
+.kanban-plugin__workspace-hint,
+.kanban-plugin__workspace-empty {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.kanban-plugin__workspace-empty {
+  padding: 0.75rem 0.5rem;
+}
+
+.kanban-plugin__workspace-live {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.kanban-plugin__workspace-agenda-back {
+  display: none;
+}
+
+@container kanban-workspace-view (max-width: 920px) {
+  .kanban-plugin__workspace-layout.kanban-plugin__workspace-open,
+  .kanban-plugin__workspace-layout.kanban-plugin--workspace-open {
+    grid-template-columns: minmax(0, 1fr) minmax(17rem, min(44cqi, 36rem));
+  }
+}
+
+@container kanban-workspace-view (max-width: 720px) {
+  .kanban-plugin--workflow-ui:has(> .kanban-plugin__workspace-open) > :is(
+    .kanban-plugin__board-controls,
+    .kanban-plugin__search-wrapper,
+    .kanban-w2-focus-banner,
+    .kanban-w2-reveal-banner
+  ) {
+    display: none;
+  }
+
+  .kanban-plugin__workspace-layout.kanban-plugin__workspace-open,
+  .kanban-plugin__workspace-layout.kanban-plugin--workspace-open {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kanban-plugin__workspace-layout.kanban-plugin__workspace-open > .kanban-plugin__workspace-board,
+  .kanban-plugin__workspace-layout.kanban-plugin--workspace-open > .kanban-plugin__workspace-board {
+    display: none;
+  }
+
+  .kanban-plugin__workspace-pane {
+    border-inline-start: 0;
+  }
+
+  .kanban-plugin__workspace-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .kanban-plugin__workspace-tabs {
+    width: 100%;
+  }
+
+  .kanban-plugin__workspace-tabs button {
+    flex: 1;
+  }
+
+  .kanban-plugin__workspace-discussion-grid {
+    display: block;
+    overflow: auto;
+  }
+
+  .kanban-plugin__workspace-agenda {
+    max-height: 38vh;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--background-modifier-border);
+  }
+
+  .kanban-plugin__workspace-agenda.is-hidden-narrow {
+    display: none;
+  }
+
+  .kanban-plugin__workspace-agenda-back {
+    display: inline-flex;
+  }
+
+  .kanban-plugin__workspace-topic {
+    min-height: 65vh;
+    overflow: visible;
+  }
+
+  .kanban-plugin__workspace-topic-content {
+    overflow: visible;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kanban-plugin__workspace-pane,
+  .kanban-plugin__workspace-layout {
+    scroll-behavior: auto;
+    transition: none;
+  }
+}

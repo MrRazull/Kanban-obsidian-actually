@@ -48,6 +48,22 @@ interface TaskItem extends ListItem {
   checkChar?: string;
 }
 
+const protectedMetadataNodes = new Set([
+  'inlineCode', 'code', 'link', 'linkReference', 'image', 'imageReference',
+  'wikilink', 'embedWikilink', 'embedLink', 'dateLink', 'html',
+]);
+
+function protectedTaskRanges(stateManager: StateManager, title: string) {
+  const ranges: { start: number; end: number }[] = [];
+  if (!/[[`<]/.test(title)) return ranges;
+  visit(parseFragment(stateManager, title), (node) => protectedMetadataNodes.has(node.type), (node) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start !== undefined && end !== undefined && start < end) ranges.push({ start, end });
+  });
+  return ranges;
+}
+
 export function listItemToItemData(stateManager: StateManager, md: string, item: TaskItem) {
   const moveTags = stateManager.getSetting('move-tags');
   const moveDates = stateManager.getSetting('move-dates');
@@ -110,6 +126,8 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
     checkChar: item.checked ? item.checkChar || ' ' : ' ',
   };
 
+  const firstItemLine = item.position?.start.line;
+  let primaryBlockId: string | undefined;
   visit(
     item,
     (node) => {
@@ -119,7 +137,10 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
       const genericNode = node as ValueNode;
 
       if (genericNode.type === 'blockid') {
-        itemData.blockId = genericNode.value;
+        if (firstItemLine !== undefined && genericNode.position?.start.line === firstItemLine) {
+          primaryBlockId = genericNode.value;
+        }
+        itemData.blockId = primaryBlockId ?? genericNode.value;
         return true;
       }
 
@@ -194,7 +215,10 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
   itemData.title = preprocessTitle(stateManager, dedentNewLines(executeDeletion(title)));
 
   const firstLineEnd = itemData.title.indexOf('\n');
-  const inlineFields = extractInlineFields(itemData.title, true);
+  const workflowUi = stateManager.getSetting('board-workflow-ui') === true;
+  const inlineFields = extractInlineFields(
+    itemData.title, true, workflowUi ? protectedTaskRanges(stateManager, itemData.title) : []
+  );
 
   if (inlineFields?.length) {
     const inlineMetadata = (itemData.metadata.inlineMetadata = inlineFields.reduce((acc, curr) => {
@@ -204,7 +228,7 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
       return acc;
     }, []));
 
-    const moveTaskData = stateManager.getSetting('move-task-metadata');
+    const moveTaskData = workflowUi || stateManager.getSetting('move-task-metadata');
     const moveMetadata = stateManager.getSetting('inline-metadata-position') !== 'body';
 
     if (moveTaskData || moveMetadata) {
@@ -246,7 +270,10 @@ export function astToUnhydratedBoard(
 ): Board {
   const lanes: Lane[] = [];
   const archive: Item[] = [];
+  const footerStart = /^%% kanban:[ \t]*settings\b/m.exec(md)?.index ?? md.length;
   root.children.forEach((child, index) => {
+    // Text after a settings block belongs to the note, never to a new lane.
+    if (child.position.start.offset >= footerStart) return;
     if (child.type === 'heading') {
       const isArchive = isArchiveLane(child, root.children, index);
       const headingBoundary = getNodeContentBoundary(child as Parent);
@@ -273,9 +300,9 @@ export function astToUnhydratedBoard(
         return true;
       });
 
-      if (isArchive && list) {
+      if (isArchive) {
         archive.push(
-          ...(list as List).children.map((listItem) => {
+          ...((list as List)?.children || []).map((listItem) => {
             return {
               ...ItemTemplate,
               id: generateInstanceId(),

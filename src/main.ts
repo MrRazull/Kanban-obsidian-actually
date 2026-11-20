@@ -4,6 +4,7 @@ import {
   Notice,
   Platform,
   Plugin,
+  TAbstractFile,
   TFile,
   TFolder,
   ViewState,
@@ -37,9 +38,11 @@ import { getParentWindow } from './dnd/util/getWindow';
 import { getBoardModifiers } from './helpers/boardModifiers';
 import { createNoteFromCard } from './helpers/createNoteFromCard';
 import { addDatedEntryToLinkedNote, linkCardToNoteFile } from './helpers/linkCardToNote';
-import { hasFrontmatterKey } from './helpers';
+import { hasFrontmatterKey, hasFrontmatterKeyRaw } from './helpers';
 import { t } from './lang/helpers';
 import { basicFrontmatter, frontmatterKey } from './parsers/common';
+import { KanbanRuntime } from './features/runtime';
+import { getBoardWriteQueueState } from './helpers/boardWriteQueue';
 
 interface WindowRegistry {
   viewMap: Map<string, KanbanView>;
@@ -68,10 +71,45 @@ function getEditorClass(app: any) {
 export default class KanbanPlugin extends Plugin {
   settingsTab: KanbanSettingsTab;
   settings: KanbanSettings = {};
+  appState: Record<string, unknown> = {};
+  runtime: KanbanRuntime;
+  private legacyPresetSerialized = '';
 
   // leafid => view mode
   kanbanFileModes: Record<string, string> = {};
   stateManagers: Map<TFile, StateManager> = new Map();
+  private pendingBoardManagers = new Map<TFile, Promise<StateManager>>();
+
+  /** D63: reuse the same writer for a closed board without opening a leaf. */
+  async getBoardManager(file: TFile): Promise<StateManager> {
+    this.runtime?.assertActive();
+    const existing = this.stateManagers.get(file);
+    if (existing) {
+      while (true) { const ready = existing.ready; await ready; if (ready === existing.ready) break; }
+      this.runtime?.assertActive();
+      if (this.stateManagers.get(file) !== existing) return this.getBoardManager(file);
+      if (!existing.state) existing.setState(existing.getParsedBoard(await this.app.vault.read(file)), false);
+      return existing;
+    }
+    const pending = this.pendingBoardManagers.get(file);
+    if (pending) return pending;
+    const creation = (async () => {
+      const data = await this.app.vault.read(file);
+      this.runtime?.assertActive();
+      const opened = this.stateManagers.get(file);
+      if (opened) { await opened.ready; return opened; }
+      if (!hasFrontmatterKeyRaw(data)) throw new Error('The selected file is not a Kanban board');
+      const manager = new StateManager(this.app, null, data, () => {}, () => this.settings, file);
+      if (manager.hasError()) throw new Error('The selected board has parser errors');
+      manager.onHistoryInvalidated = message => new Notice(message);
+      this.runtime?.attachManager(manager);
+      this.stateManagers.set(file, manager);
+      return manager;
+    })();
+    this.pendingBoardManagers.set(file, creation);
+    try { return await creation; }
+    finally { if (this.pendingBoardManagers.get(file) === creation) this.pendingBoardManagers.delete(file); }
+  }
 
   windowRegistry: Map<Window, WindowRegistry> = new Map();
 
@@ -80,11 +118,28 @@ export default class KanbanPlugin extends Plugin {
   isShiftPressed: boolean = false;
 
   async loadSettings() {
-    this.settings = Object.assign({}, await this.loadData());
+    // The vault object is a stable sentinel for this plugin's data.json queue,
+    // distinct from every TFile key and shared across plugin reloads.
+    await getBoardWriteQueueState(this.app.vault, this.app.vault).tail;
+    const data = Object.assign({}, await this.loadData());
+    this.appState = data._kanbanAppState && typeof data._kanbanAppState === 'object' ? data._kanbanAppState : {};
+    delete data._kanbanAppState;
+    this.settings = data;
+    this.legacyPresetSerialized = JSON.stringify(this.settings['board-structure-presets'] || []);
   }
 
   async saveSettings() {
-    await this.saveData(this.settings);
+    const queue = getBoardWriteQueueState(this.app.vault, this.app.vault);
+    const result = queue.tail.then(async () => {
+      const presets = JSON.stringify(this.settings['board-structure-presets'] || []);
+      if (this.runtime && presets !== this.legacyPresetSerialized) {
+        await this.runtime.presets.savePresets(this.settings['board-structure-presets'] || []);
+        this.legacyPresetSerialized = presets;
+      }
+      await this.saveData({ ...this.settings, _kanbanAppState: this.appState });
+    });
+    queue.tail = result.then(() => undefined, () => undefined);
+    return result;
   }
 
   unload(): void {
@@ -98,6 +153,9 @@ export default class KanbanPlugin extends Plugin {
   }
 
   onunload() {
+    this.runtime?.dispose();
+    this.stateManagers.forEach(manager => manager.retire());
+    this.pendingBoardManagers.clear();
     this.MarkdownEditor = null;
     this.windowRegistry.forEach((reg, win) => {
       reg.viewStateReceivers.forEach((fn) => fn([]));
@@ -117,6 +175,8 @@ export default class KanbanPlugin extends Plugin {
 
   async onload() {
     await this.loadSettings();
+    this.runtime = new KanbanRuntime(this);
+    await this.runtime.install();
 
     this.MarkdownEditor = getEditorClass(this.app);
 
@@ -137,8 +197,11 @@ export default class KanbanPlugin extends Plugin {
 
     this.settingsTab = new KanbanSettingsTab(this, {
       onSettingsChange: async (newSettings) => {
+        const previousSettings = this.settings;
         this.settings = newSettings;
         await this.saveSettings();
+        await this.runtime.presets.load();
+        await this.runtime.globalSettingsChanged(previousSettings, newSettings);
 
         // Force a complete re-render when settings change
         this.stateManagers.forEach((stateManager) => {
@@ -220,10 +283,13 @@ export default class KanbanPlugin extends Plugin {
     useEffect(() => {
       const reg = this.windowRegistry.get(win);
 
-      reg?.viewStateReceivers.push(setState);
+      if (!reg) return;
+      reg.viewStateReceivers.push(setState);
+      // A board can register between the first render and this subscription.
+      setState(this.getKanbanViews(win));
 
       return () => {
-        reg?.viewStateReceivers.remove(setState);
+        reg.viewStateReceivers.remove(setState);
       };
     }, [win]);
 
@@ -242,18 +308,20 @@ export default class KanbanPlugin extends Plugin {
     const file = view.file;
 
     if (this.stateManagers.has(file)) {
-      this.stateManagers.get(file).registerView(view, data, shouldParseData);
+      const manager = this.stateManagers.get(file);
+      manager.ready = manager.ready.then(() => manager.registerView(view, data, shouldParseData));
     } else {
       const manager = new StateManager(
         this.app,
         view,
         data,
-        () => this.stateManagers.delete(file),
+        () => {}, // D64: retain one file writer/history; view DOM/subscriptions still unmount.
         () => this.settings
       );
 
       // B6.6: внешнее изменение доски сбрасывает историю отмены — предупреждаем.
       manager.onHistoryInvalidated = (message) => new Notice(message);
+      this.runtime?.attachManager(manager);
 
       this.stateManagers.set(file, manager);
     }
@@ -367,8 +435,9 @@ export default class KanbanPlugin extends Plugin {
     return content.length === 0 || /^\/[^\r\n]*$/.test(content);
   }
 
-  /** B6.3: пресеты структуры доски хранятся в настройках плагина (не в досках). */
-  getBoardStructurePresets(): BoardStructurePreset[] {
+  /** P1.4: cached file-backed presets, with read-only legacy fallback. */
+  getBoardStructurePresets(section?: string): BoardStructurePreset[] {
+    if (this.runtime) return this.runtime.presets.getPresets(section);
     return normalizeBoardStructurePresets(this.settings['board-structure-presets']);
   }
 
@@ -380,12 +449,12 @@ export default class KanbanPlugin extends Plugin {
     return normalizeContextTemplate(this.settings['board-structure-template'] || '');
   }
 
-  getDefaultBoardStructurePreset(): BoardStructurePreset | null {
+  getDefaultBoardStructurePreset(section?: string): BoardStructurePreset | null {
     const id = this.settings['board-structure-default-preset'] || '';
 
     if (!id) return null;
 
-    return findPresetById(this.getBoardStructurePresets(), id);
+    return findPresetById(this.getBoardStructurePresets(section), id);
   }
 
   boardStructureContent(structure: KanbanBoardStructure, preset: BoardStructurePreset | null) {
@@ -478,7 +547,7 @@ export default class KanbanPlugin extends Plugin {
   private openConvertEmptyNoteModal(view: MarkdownView) {
     const { file, leaf } = view;
 
-    new KanbanStructureModal(this.app, this.getBoardStructurePresets(), (structure, preset) => {
+    new KanbanStructureModal(this.app, this.getBoardStructurePresets(file.parent?.path), (structure, preset) => {
       void this.convertEmptyNoteToKanban(file, leaf, structure, preset);
     }).open();
   }
@@ -505,30 +574,36 @@ export default class KanbanPlugin extends Plugin {
     }
   }
 
-  private openSaveBoardStructurePresetModal(view: KanbanView) {
-    const lanes = view.getBoard().children.map((lane: any) => lane.title);
+  private async openSaveBoardStructurePresetModal(view: KanbanView) {
+    try {
+    const manager = await this.getBoardManager(view.file);
+    const store = this.runtime.presetsFor(manager);
+    const section = view.file.parent?.path;
+    await store.load(section);
+    if (store.getError(section)) { new Notice(`Пресеты недоступны: ${store.getError(section)}`); return; }
+    const lanes = view.getBoard().children.map((lane) => lane.data.title);
 
     new SaveBoardStructurePresetModal(
       this.app,
       lanes,
-      this.getBoardStructurePresets(),
+      store.getPresets(section),
       (result) => {
         if (!result) return;
 
-        const presets = this.getBoardStructurePresets().filter(
+        const presets = store.getPresets(section).filter(
           (preset) => preset.name.toLocaleLowerCase() !== result.name.toLocaleLowerCase()
         );
 
-        this.settings['board-structure-presets'] = [...presets, result.preset];
-        void this.saveSettings();
-        new Notice(t('Board structure preset saved'));
+        void store.savePresets([...presets, result.preset], section)
+          .then(() => new Notice(t('Board structure preset saved')))
+          .catch(error => new Notice(`Пресет не сохранён: ${String(error)}`));
       },
       this.getBoardStructureContextTemplate()
     ).open();
+    } catch (error) { new Notice(`Пресеты недоступны: ${String(error)}`); }
   }
 
   async newKanban(folder?: TFolder) {
-    const preset = this.getDefaultBoardStructurePreset();
     const presetFolder = this.getBoardStructureFolder();
     const baseFolder = folder
       ? folder
@@ -541,6 +616,8 @@ export default class KanbanPlugin extends Plugin {
         : baseFolder;
 
     try {
+      await this.runtime.presets.load(targetFolder.path);
+      const preset = this.getDefaultBoardStructurePreset(targetFolder.path);
       const kanban: TFile = await (app.fileManager as any).createNewMarkdownFile(
         targetFolder,
         t('Untitled Kanban')
@@ -718,45 +795,105 @@ export default class KanbanPlugin extends Plugin {
       })
     );
 
+    // B5.3: keep every event in a debounce batch, including changes to two
+    // open boards. A single debounced file argument used to lose the first one.
+    const changedFiles = new Set<TFile>();
+    let refreshAll = false;
+    const mayDependOn = (manager: StateManager, files: TFile[]): boolean => {
+      try {
+        // Direct Dataview page fields belong to the linked note. Computed
+        // file fields (notably incoming links) have wider dependencies.
+        if ((this.app as any).plugins?.enabledPlugins?.has('dataview')) {
+          const keys = manager.getSetting('metadata-keys');
+          if (!Array.isArray(keys) || keys.some((key) =>
+            typeof key?.metadataKey !== 'string' || /^file(?:\.|$)/i.test(key.metadataKey))) {
+            return true;
+          }
+        }
+        const source = manager.getAView()?.data;
+        if (typeof source !== 'string' || !this.app.metadataCache.getFileCache(manager.file)) {
+          return true;
+        }
+        if (manager.hasError()) return true;
+        if (Array.from(manager.viewSet).some((view) => view.data !== source)) return true;
+        const body = source.replace(/%%\s*kanban:\s*settings\s*```[\s\S]*?```\s*%%/g, '');
+        if (/!\[|`|~~~|<[a-z!/]|&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]+);/i.test(body)) {
+          return true;
+        }
+        // A conservative text test also covers unresolved and unsaved links.
+        // Decode Markdown escapes and URL segments; an invalid segment falls
+        // through the catch to a full refresh instead of hiding a dependency.
+        const rawText = source.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1');
+        const text = (rawText + '\n' + rawText
+          .replace(/(?:%[0-9a-f]{2})+/gi, (part) => decodeURIComponent(part))
+        )
+          .normalize('NFC')
+          .toLowerCase();
+        const resolved = this.app.metadataCache.resolvedLinks?.[manager.file.path] || {};
+        const targets = Object.keys(resolved).map((path) => path.normalize('NFC').toLowerCase());
+        return files.some((file) => {
+          const basename = file.basename.normalize('NFC').toLowerCase();
+          return !basename || targets.includes(file.path.normalize('NFC').toLowerCase()) || text.includes(basename);
+        });
+      } catch {
+        // Missing/unknown source or cache: preserve the previous safe behavior.
+        return true;
+      }
+    };
+    const notifyFileChange = debounce(() => {
+      const files = Array.from(changedFiles);
+      const full = refreshAll;
+      changedFiles.clear();
+      refreshAll = false;
+      this.stateManagers.forEach((manager) => {
+        const otherFiles = files.filter((file) => file !== manager.file);
+        if (full || (otherFiles.length > 0 && mayDependOn(manager, otherFiles))) {
+          manager.onFileMetadataChange();
+        }
+      });
+    }, 2000, true);
+    const queueFileChange = (file?: TAbstractFile, full = false) => {
+      if (file instanceof TFile) changedFiles.add(file);
+      else refreshAll = true;
+      refreshAll = refreshAll || full;
+      notifyFileChange();
+    };
+    this.register(() => {
+      notifyFileChange.cancel();
+      changedFiles.clear();
+      refreshAll = false;
+    });
+
     this.registerEvent(
       app.vault.on('rename', (file, oldPath) => {
         const kanbanLeaves = app.workspace.getLeavesOfType(kanbanViewType);
-
         kanbanLeaves.forEach((leaf) => {
           (leaf.view as KanbanView).handleRename(file.path, oldPath);
         });
+        // Resolution can change for old/new names, folders, and ambiguous links.
+        queueFileChange(file, true);
       })
     );
-
-    const notifyFileChange = debounce(
-      (file: TFile) => {
-        this.stateManagers.forEach((manager) => {
-          if (manager.file !== file) {
-            manager.onFileMetadataChange();
-          }
-        });
-      },
-      2000,
-      true
-    );
+    this.registerEvent(app.vault.on('create', (file) => queueFileChange(file, true)));
+    this.registerEvent(app.vault.on('delete', (file) => queueFileChange(file, true)));
 
     this.registerEvent(
       app.vault.on('modify', (file) => {
         if (file instanceof TFile) {
-          notifyFileChange(file);
+          queueFileChange(file);
         }
       })
     );
 
     this.registerEvent(
       app.metadataCache.on('changed', (file) => {
-        notifyFileChange(file);
+        queueFileChange(file);
       })
     );
 
     this.registerEvent(
-      (app as any).metadataCache.on('dataview:metadata-change', (_: any, file: TFile) => {
-        notifyFileChange(file);
+      (app as any).metadataCache.on('dataview:metadata-change', (type: string, file: TFile) => {
+        queueFileChange(file, type !== 'update');
       })
     );
 

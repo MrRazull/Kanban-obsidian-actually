@@ -1830,3 +1830,541 @@ body:not(.native-scrollbars) .kanban-plugin__scroll-container::-webkit-scrollbar
   align-items: center;
   padding: 2px;
 }
+
+/* =====================================================================
+   W2: вторая волна отображения (фокус, просрочка, swim lanes,
+   цвет по приоритету, подзадачи). Все классы — префикс kanban-w2-.
+   Ни один из этих стилей не влияет на файл доски: только отображение.
+   ===================================================================== */
+
+.kanban-w2-focus-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  margin: 4px 8px;
+  border-radius: 4px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+
+.kanban-w2-focus-banner button,
+.kanban-w2-focus-show-all,
+.kanban-w2-focus-hide-empty {
+  cursor: pointer;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-accent);
+  font-size: inherit;
+  text-decoration: underline;
+}
+
+.kanban-w2-overdue {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--background-modifier-error);
+  color: var(--text-error);
+  font-size: 0.8em;
+  white-space: nowrap;
+}
+
+.kanban-w2-overdue[data-empty="true"] {
+  background: var(--background-secondary);
+  color: var(--text-muted);
+}
+
+.kanban-w2-priority-label {
+  font-size: 0.75em;
+  color: var(--text-normal);
+  margin-left: 4px;
+}
+
+.kanban-w2-swimlane-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.kanban-w2-swimlane-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 2px 6px;
+  margin: 4px 0 2px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: 0.8em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.kanban-w2-subtask-indicator {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  height: auto;
+  margin-inline-start: 6px;
+  padding: 1px 5px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: 0.75em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+/* Цвет карточки по приоритету: включается только настройкой
+   card-color-by-priority и только на карточках с #p1/#p2/#p3. */
+.kanban-w2-priority-p1 {
+  --kanban-priority-rail-color: var(--color-red);
+  box-shadow: inset 3px 0 0 var(--color-red);
+}
+
+.kanban-w2-priority-p2 {
+  --kanban-priority-rail-color: var(--color-orange);
+  box-shadow: inset 3px 0 0 var(--color-orange);
+}
+
+.kanban-w2-priority-p3 {
+  --kanban-priority-rail-color: var(--color-blue);
+  box-shadow: inset 3px 0 0 var(--color-blue);
+}
+
+/* The title surface can cover an inset shadow. Keep the optional priority
+   marker above that surface without covering interaction targets. */
+.kanban-w2-priority-p1,
+.kanban-w2-priority-p2,
+.kanban-w2-priority-p3 {
+  position: relative;
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: 3px;
+    background-color: var(--kanban-priority-rail-color);
+    z-index: 1;
+    pointer-events: none;
+  }
+}
+
+.kanban-w2-reveal-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.kanban-w2-reveal-banner button {
+  flex: 0 0 auto;
+}
+
+.kanban-w2-reveal-highlight {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--background-modifier-hover);
+  scroll-margin: 12vh;
+}
+
+.kanban-w2-bulk-selection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  background: var(--background-modifier-hover);
+}
+
+.kanban-w2-bulk-selection-count {
+  color: var(--text-normal);
+  margin-right: 4px;
+}
+
+.kanban-w2-bulk-selection-hidden {
+  color: var(--text-muted);
+}
+
+.kanban-w2-bulk-lane-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.kanban-w2-bulk-card-control {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: flex-start;
+  margin-right: 5px;
+}
+
+.kanban-w2-bulk-card-checkbox {
+  margin: 3px 0 0;
+  cursor: pointer;
+  accent-color: var(--interactive-accent);
+}
+
+/* P2.16: visual variants are scoped to a style class on the plugin board root.
+   They only adjust surfaces, spacing and borders; rendered card content,
+   metadata colors and interaction targets keep their existing rules. */
+.kanban-plugin__board-controls {
+  display: contents;
+}
+
+.kanban-plugin.kanban-plugin--board-style-refined {
+  .kanban-plugin__lane-wrapper {
+    margin-inline-end: var(--size-4-2);
+  }
+
+  .kanban-plugin__lane {
+    border-radius: var(--radius-l);
+    border-color: var(--background-modifier-border);
+    background-color: var(--background-secondary);
+  }
+
+  .kanban-plugin__lane-header-wrapper {
+    padding-block: 7px;
+    padding-inline: 10px;
+  }
+
+  .kanban-plugin__lane-items-wrapper {
+    margin: 5px;
+  }
+
+  .kanban-plugin__item {
+    border-color: var(--background-modifier-border);
+    border-radius: var(--radius-m);
+  }
+
+  .kanban-plugin__item-title-wrapper {
+    padding-block: 5px;
+    padding-inline: 8px;
+  }
+}
+
+.kanban-plugin.kanban-plugin--board-style-lines {
+  .kanban-plugin__lane {
+    border: 0;
+    border-radius: 0;
+    background-color: transparent;
+  }
+
+  .kanban-plugin__lane-header-wrapper {
+    border-bottom: 1px solid var(--background-modifier-border);
+    padding-inline: 8px;
+  }
+
+  .kanban-plugin__lane-items-wrapper {
+    margin: 4px 0;
+  }
+
+  .kanban-plugin__item {
+    border: 0;
+    border-bottom: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+  }
+
+  .kanban-plugin__item-title-wrapper:not(:only-child) {
+    border-bottom-color: var(--background-modifier-border);
+  }
+}
+
+.kanban-plugin.kanban-plugin--board-style-panels {
+  .kanban-plugin__lane {
+    border: 0;
+    border-radius: var(--radius-m);
+    background-color: var(--background-primary);
+  }
+
+  .kanban-plugin__lane-header-wrapper {
+    border-bottom: 2px solid hsla(var(--interactive-accent-hsl), 0.28);
+    background-color: hsla(var(--interactive-accent-hsl), 0.08);
+    padding-block: 9px;
+    padding-inline: 10px;
+  }
+
+  .kanban-plugin__lane-items-wrapper {
+    margin: 6px;
+  }
+
+  .kanban-plugin__lane-items .kanban-plugin__item-wrapper {
+    margin-block-start: var(--size-4-2);
+  }
+
+  .kanban-plugin__item {
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-m);
+    background-color: var(--background-secondary);
+  }
+
+  .kanban-plugin__item-content-wrapper,
+  .kanban-plugin__item-title-wrapper {
+    background-color: var(--background-secondary);
+  }
+}
+
+.kanban-plugin.kanban-plugin--board-style-refined,
+.kanban-plugin.kanban-plugin--board-style-lines,
+.kanban-plugin.kanban-plugin--board-style-panels {
+  .kanban-plugin__board-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--background-modifier-border);
+  }
+
+  .kanban-plugin__board-controls > .kanban-plugin__card-filters,
+  .kanban-plugin__board-controls > .kanban-w2-bulk-selection {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: 4px 6px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-m);
+    background: var(--background-secondary);
+  }
+
+  .kanban-plugin__board-controls > .kanban-w2-bulk-selection {
+    margin: 0;
+  }
+
+  .kanban-plugin__board-controls :is(button, select) {
+    min-height: 28px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .kanban-plugin__toolbar-action {
+    position: relative;
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 4px 6px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-s);
+    background: var(--background-primary);
+    color: var(--text-normal);
+    line-height: 1;
+    box-sizing: border-box;
+    cursor: pointer;
+  }
+
+  .kanban-plugin__toolbar-action > .kanban-plugin__icon {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    --icon-size: 1rem;
+  }
+
+  .kanban-plugin__toolbar-action:not(:disabled):not([aria-disabled='true']):hover {
+    background: var(--background-modifier-hover);
+  }
+
+  .kanban-plugin__toolbar-action:focus-visible,
+  .kanban-plugin__board-controls :is(button, select):focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 2px;
+  }
+
+  .kanban-plugin__toolbar-action:disabled,
+  .kanban-plugin__toolbar-action[aria-disabled='true'] {
+    background: var(--background-primary-alt);
+    color: var(--text-faint);
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  .kanban-plugin__board-controls > .kanban-plugin__saved-view-editor {
+    flex: 1 0 100%;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .kanban-plugin__saved-view-editor > label {
+    display: flex;
+    flex: 1 1 11rem;
+    flex-direction: column;
+    min-width: min(100%, 8rem);
+  }
+
+  .kanban-plugin__saved-view-editor > label > input,
+  .kanban-plugin__saved-view-editor > label > select {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .kanban-plugin__item-metadata-date-wrapper {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--size-4-1);
+    max-width: 100%;
+  }
+
+  .kanban-plugin__item-metadata-date-wrapper > .kanban-plugin__item-metadata-date,
+  .kanban-plugin__item-metadata-date-wrapper > .kanban-plugin__item-metadata-time {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .kanban-plugin__preview-date-wrapper,
+  .kanban-plugin__preview-time-wrapper,
+  .kanban-plugin__preview-date,
+  .kanban-plugin__preview-time,
+  .kanban-w2-date-token {
+    white-space: nowrap;
+  }
+
+  .is-dropping > .kanban-plugin__lane {
+    background-color: hsla(var(--interactive-accent-hsl), 0.15);
+    border-color: hsla(var(--interactive-accent-hsl), 1);
+    outline: 1px solid hsla(var(--interactive-accent-hsl), 1);
+  }
+
+  .kanban-plugin__item-wrapper[role='listitem']:focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 3px;
+  }
+}
+
+/* Static previews are portaled outside the board; carry just the date rule
+   with the clone, without applying the board's base layout to a drag overlay. */
+.kanban-plugin__markdown-preview-wrapper[data-kanban-board-style='refined'] .kanban-w2-date-token,
+.kanban-plugin__markdown-preview-wrapper[data-kanban-board-style='lines'] .kanban-w2-date-token,
+.kanban-plugin__markdown-preview-wrapper[data-kanban-board-style='panels'] .kanban-w2-date-token {
+  white-space: nowrap;
+}
+
+/* Long lane labels and the optional overdue badge need room to wrap. On the
+   classic style these layout rules activate only while that badge is enabled. */
+.kanban-plugin.kanban-plugin--board-style-refined .kanban-plugin__lane-header-wrapper,
+.kanban-plugin.kanban-plugin--board-style-lines .kanban-plugin__lane-header-wrapper,
+.kanban-plugin.kanban-plugin--board-style-panels .kanban-plugin__lane-header-wrapper,
+.kanban-plugin__lane-header-wrapper.kanban-plugin__lane-header-has-overdue {
+  flex-wrap: wrap;
+  min-width: 0;
+
+  .kanban-plugin__lane-grip,
+  .kanban-plugin__lane-collapse {
+    flex: 0 0 auto;
+  }
+
+  .kanban-plugin__lane-title {
+    flex: 1 1 10rem;
+    width: auto;
+    min-width: min(100%, 9rem);
+    max-width: 100%;
+  }
+
+  .kanban-plugin__lane-title-text {
+    min-width: 0;
+  }
+
+  .kanban-plugin__lane-title-count {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .kanban-plugin__lane-title-editing {
+    flex: 1 0 100%;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .kanban-plugin__lane-input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  .kanban-plugin__lane-settings-button-wrapper {
+    flex: 0 0 auto;
+    margin-inline-start: auto;
+    order: 1;
+  }
+
+  .kanban-w2-overdue {
+    order: 2;
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: 100%;
+    margin-inline-start: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    background: var(--background-secondary);
+    color: var(--text-error);
+    border: 1px solid var(--background-modifier-border);
+  }
+
+  .kanban-w2-overdue[data-empty='true'] {
+    background: var(--background-secondary);
+    color: var(--text-muted);
+  }
+}
+
+/* At the supported 250px lane width, reserve enough space for the header
+   actions on the title row. Long titles still wrap; editing keeps its full row. */
+.kanban-plugin.kanban-plugin--board-style-refined,
+.kanban-plugin.kanban-plugin--board-style-lines,
+.kanban-plugin.kanban-plugin--board-style-panels {
+  .kanban-plugin__lane-header-wrapper .kanban-plugin__lane-title:not(.kanban-plugin__lane-title-editing) {
+    flex-basis: 8rem;
+    min-width: min(100%, 7rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kanban-plugin.kanban-plugin--board-style-refined,
+  .kanban-plugin.kanban-plugin--board-style-lines,
+  .kanban-plugin.kanban-plugin--board-style-panels {
+    scroll-behavior: auto;
+
+    .kanban-plugin__item,
+    .kanban-plugin__lane,
+    .kanban-plugin__lane-header-wrapper,
+    .kanban-plugin__item-postfix-button {
+      transition: none;
+    }
+  }
+}
+
+@media (pointer: coarse) {
+  .kanban-plugin.kanban-plugin--board-style-refined,
+  .kanban-plugin.kanban-plugin--board-style-lines,
+  .kanban-plugin.kanban-plugin--board-style-panels {
+    .kanban-plugin__item-postfix-button {
+      visibility: visible;
+      opacity: 1;
+    }
+  }
+}
+
+@import './components/boardWorkflowPresentation.less';
+@import './components/boardWorkflowTasks.less';
+@import './components/BoardWorkspace/styles.less';

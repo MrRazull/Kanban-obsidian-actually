@@ -47,6 +47,9 @@ import { t } from './lang/helpers';
 import KanbanPlugin from './main';
 import { frontmatterKey } from './parsers/common';
 import {
+  addW2ResetButton,
+  addW2ScopeNote,
+  addW2SelectOptions,
   createSearchSelect,
   defaultDateTrigger,
   defaultMetadataPosition,
@@ -57,12 +60,45 @@ import { cleanUpDateSettings, renderDateSettings } from './settings/DateColorSet
 import { cleanupMetadataSettings, renderMetadataSettings } from './settings/MetadataSettings';
 import { cleanUpTagSettings, renderTagSettings } from './settings/TagColorSettings';
 import { cleanUpTagSortSettings, renderTagSortSettings } from './settings/TagSortSettings';
+import {
+  W2Group,
+  W2KanbanSettings,
+  W2ViewSettings,
+  W2_GROUP_LABELS,
+  W2_SETTINGS_CATALOG,
+  W2_IMPLEMENTED_SETTING_KEYS,
+  W2_SUBTASK_FIELDS,
+  W2_SUBTASK_LABEL_KEYS,
+  W2_UI_KEYS,
+  W2SettingDescriptor,
+  W2SettingKey,
+  formatSectionMapText,
+  getDefaultW2KanbanSettings,
+  getDefaultW2Paths,
+  normalizeLaneList,
+  normalizeBoardStyle,
+  normalizeSubtaskDisplay,
+  normalizeVaultPath,
+  formatKanbanCardTemplatesText,
+  parseKanbanCardTemplates,
+  parseSectionMapText,
+  reportW2SettingProblem,
+} from './settings/w2Settings';
 
 const numberRegEx = /^\d+(?:\.\d+)?$/;
 
+/** Волна 2: ключи, значения которых — пути от корня vault. */
+const W2_PATH_KEYS: W2SettingKey[] = [
+  'kanban-data-folder',
+  'kanban-journal-path',
+  'kanban-reports-folder',
+  'kanban-snapshots-folder',
+  'kanban-presets-path',
+];
+
 export type KanbanFormat = 'basic' | 'board' | 'table' | 'list';
 
-export interface KanbanSettings {
+export interface KanbanSettings extends W2KanbanSettings {
   [frontmatterKey]?: KanbanFormat;
   'append-archive-date'?: boolean;
   'archive-date-format'?: string;
@@ -110,7 +146,7 @@ export interface KanbanSettings {
   'debug-logging'?: boolean;
 }
 
-export interface KanbanViewSettings {
+export interface KanbanViewSettings extends W2ViewSettings {
   [frontmatterKey]?: KanbanFormat;
   'list-collapse'?: boolean[];
   /** B6.4: сохранённый пресет фильтра карточек (влияет только на отображение). */
@@ -163,6 +199,31 @@ export const settingKeyLookup: Set<keyof KanbanSettings> = new Set([
   'time-format',
   'time-trigger',
   'debug-logging',
+  // Волна 2 (W2-CONTRACT §1): все ключи глобальные и переопределяемые на доске (D36).
+  'kanban-data-folder',
+  'kanban-journal-enabled',
+  'kanban-journal-path',
+  'kanban-reports-folder',
+  'kanban-snapshots-folder',
+  'kanban-presets-path',
+  'kanban-presets-by-section',
+  'kanban-presets-section-map',
+  'kanban-card-templates',
+  'kanban-saved-views',
+  'board-style',
+  'board-workflow-ui',
+  'targeted-settings-write',
+  'card-creation-date',
+  'card-creation-date-format',
+  'archive-done-after-days',
+  'archive-done-auto',
+  'lane-overdue-counter',
+  'lane-overdue-threshold-days',
+  'focus-mode',
+  'focus-mode-manual-list',
+  'swimlane-group-by',
+  'card-color-by-priority',
+  'subtask-display',
 ]);
 
 export type SettingRetriever = <K extends keyof KanbanSettings>(
@@ -177,7 +238,7 @@ export interface SettingRetrievers {
 }
 
 export interface SettingsManagerConfig {
-  onSettingsChange: (newSettings: KanbanSettings) => void;
+  onSettingsChange: (newSettings: KanbanSettings) => void | boolean | Promise<boolean | void>;
 }
 
 export class SettingsManager {
@@ -188,20 +249,33 @@ export class SettingsManager {
   settings: KanbanSettings;
   cleanupFns: Array<() => void> = [];
   applyDebounceTimer: number = 0;
+  private acceptedSettings: KanbanSettings;
+  private settingsRevision = 0;
+  private w2SaveStatus: HTMLElement | null = null;
 
   constructor(plugin: KanbanPlugin, config: SettingsManagerConfig, settings: KanbanSettings) {
     this.app = plugin.app;
     this.plugin = plugin;
     this.config = config;
     this.settings = settings;
+    this.acceptedSettings = settings;
   }
 
   applySettingsUpdate(spec: Spec<KanbanSettings>) {
     this.win.clearTimeout(this.applyDebounceTimer);
+    this.settings = update(this.settings, spec);
+    const next = this.settings;
+    const revision = ++this.settingsRevision;
 
-    this.applyDebounceTimer = this.win.setTimeout(() => {
-      this.settings = update(this.settings, spec);
-      this.config.onSettingsChange(this.settings);
+    this.applyDebounceTimer = this.win.setTimeout(async () => {
+      const accepted = await this.config.onSettingsChange(next);
+      if (accepted === false) {
+        if (this.settingsRevision === revision) this.settings = this.acceptedSettings;
+        this.w2SaveStatus?.setText(t('Settings were not saved. Reopen this panel to reload saved values.'));
+      } else {
+        this.acceptedSettings = next;
+        this.w2SaveStatus?.setText('');
+      }
     }, 1000);
   }
 
@@ -1612,6 +1686,8 @@ export class SettingsManager {
               });
           });
       });
+    this.constructW2Settings(contentEl, local);
+
     this.attachSettingsSearch(contentEl, local);
   }
 
@@ -1700,16 +1776,380 @@ export class SettingsManager {
     apply();
   }
 
+  /**
+   * Волна 2: панель новых настроек (W2-CONTRACT §1, D36).
+   *
+   * Одна и та же функция рисует строки и в глобальных настройках плагина
+   * (`KanbanSettingsTab`), и в панели доски (`SettingsModal`) — поэтому каждый
+   * ключ автоматически доступен в двух местах. Локальное значение снимается
+   * кнопкой «вернуть как глобально» (`$unset` в `addW2ResetButton`).
+   */
+  constructW2Settings(contentEl: HTMLElement, local: boolean) {
+    contentEl.createEl('h3', { text: t(W2_UI_KEYS.sectionTitle) });
+    contentEl.createEl('p', {
+      cls: 'setting-item-description',
+      text: local ? t(W2_UI_KEYS.boardIntro) : t(W2_UI_KEYS.globalIntro),
+    });
+    this.w2SaveStatus = contentEl.createEl('p', { cls: 'setting-item-description', attr: { role: 'status', 'aria-live': 'polite' } });
+
+    const groups: W2Group[] = ['storage', 'presets', 'dates', 'display'];
+
+    groups.forEach((group) => {
+      const rows = W2_SETTINGS_CATALOG.filter((descriptor) => descriptor.group === group && W2_IMPLEMENTED_SETTING_KEYS.includes(descriptor.key));
+
+      if (!rows.length) return;
+
+      contentEl.createEl('h4', { text: t(W2_GROUP_LABELS[group].key) });
+      rows.forEach((descriptor) => {
+        this.buildW2SettingRow(contentEl, descriptor, local);
+      });
+    });
+  }
+
+  private buildW2SettingRow(contentEl: HTMLElement, descriptor: W2SettingDescriptor, local: boolean) {
+    const key = descriptor.key;
+    const { value, globalValue, fallback, effective } = this.getW2SettingValue(key, local);
+
+    const setting = new Setting(contentEl)
+      .setName(t(descriptor.labelKey))
+      .setDesc(t(descriptor.descKey));
+
+    addW2ScopeNote(setting, this.getW2ScopeNote(key, local, value, effective));
+
+    const resetToGlobal = (after?: () => void) => {
+      addW2ResetButton({
+        setting,
+        manager: this,
+        key: key as keyof KanbanSettings,
+        onReset: after,
+      });
+    };
+
+    switch (descriptor.rowKind) {
+      case 'toggle': {
+        let toggle: ToggleComponent;
+
+        setting.addToggle((component) => {
+          toggle = component;
+          component.setValue(Boolean(effective));
+          component.onChange((next) => {
+            this.applySettingsUpdate({ [key]: { $set: next } } as any);
+          });
+        });
+
+        if (local) {
+          resetToGlobal(() => toggle.setValue(
+            key === 'board-workflow-ui' ? (globalValue ?? fallback) === true : Boolean(globalValue ?? fallback)
+          ));
+        }
+
+        break;
+      }
+
+      case 'select': {
+        let dropdown: DropdownComponent;
+        setting.addDropdown((component) => {
+          dropdown = component;
+          addW2SelectOptions(component, descriptor.options || []);
+          component.setValue(String(effective ?? ''));
+
+          component.onChange((next) => {
+            this.applySettingsUpdate({ [key]: { $set: next } } as any);
+          });
+        });
+
+        if (local) {
+          resetToGlobal(() => {
+            const inherited = key === 'board-style'
+              ? normalizeBoardStyle(globalValue ?? fallback)
+              : globalValue ?? fallback ?? '';
+            dropdown.setValue(String(inherited));
+          });
+        }
+
+        break;
+      }
+
+      case 'number': {
+        setting.addText((text) => {
+          text.inputEl.type = 'number';
+          text.inputEl.min = String(descriptor.min ?? 0);
+          text.setValue(effective === undefined || effective === null ? '' : String(effective));
+
+          text.onChange((raw) => {
+            const trimmed = raw.trim();
+
+            if (!trimmed) {
+              this.applySettingsUpdate({ $unset: [key] } as any);
+              return;
+            }
+
+            if (!numberRegEx.test(trimmed)) {
+              reportW2SettingProblem(key, 'invalid-number');
+              return;
+            }
+
+            this.applySettingsUpdate({ [key]: { $set: Number(trimmed) } } as any);
+          });
+        });
+
+        if (local) resetToGlobal();
+
+        break;
+      }
+
+      case 'text': {
+        if (key === 'kanban-presets-section-map') {
+          setting.addTextArea((text) => {
+            text.inputEl.rows = 3;
+            text.setValue(formatSectionMapText(effective));
+            text.setPlaceholder(t(W2_UI_KEYS.sectionMapPlaceholder));
+
+            text.onChange((raw) => {
+              const map = parseSectionMapText(raw);
+
+              if (Object.keys(map).length) {
+                this.applySettingsUpdate({ [key]: { $set: map } } as any);
+              } else {
+                this.applySettingsUpdate({ $unset: [key] } as any);
+              }
+            });
+          });
+        } else {
+          setting.addText((text) => {
+            if (W2_PATH_KEYS.includes(key as W2SettingKey)) {
+              const dataFolder = this.getW2SettingValue('kanban-data-folder', local).effective;
+              const defaults = getDefaultW2Paths(dataFolder);
+
+              text.setPlaceholder(this.getW2PathPlaceholder(key as W2SettingKey, defaults));
+            }
+
+            if (key === 'focus-mode-manual-list') {
+              text.setValue(normalizeLaneList(effective).join(', '));
+              text.setPlaceholder(t(W2_UI_KEYS.laneListPlaceholder));
+            } else {
+              text.setValue(typeof effective === 'string' ? effective : '');
+            }
+
+            text.onChange((raw) => {
+              const trimmed = raw.trim();
+
+              if (key === 'focus-mode-manual-list') {
+                const lanes = normalizeLaneList(trimmed.split(','));
+
+                if (lanes.length) {
+                  this.applySettingsUpdate({ [key]: { $set: lanes } } as any);
+                } else {
+                  this.applySettingsUpdate({ $unset: [key] } as any);
+                }
+
+                return;
+              }
+
+              if (W2_PATH_KEYS.includes(key as W2SettingKey)) {
+                if (!trimmed) {
+                  this.applySettingsUpdate({ $unset: [key] } as any);
+                  return;
+                }
+
+                const checked = normalizeVaultPath(trimmed);
+
+                if (!checked.ok) {
+                  reportW2SettingProblem(key, `invalid-path:${checked.reason}`);
+                  return;
+                }
+
+                this.applySettingsUpdate({ [key]: { $set: checked.value } } as any);
+                return;
+              }
+
+              if (!trimmed) {
+                this.applySettingsUpdate({ $unset: [key] } as any);
+                return;
+              }
+
+              this.applySettingsUpdate({ [key]: { $set: trimmed } } as any);
+            });
+          });
+        }
+
+        if (local) resetToGlobal();
+
+        break;
+      }
+
+      case 'json': {
+        setting.addTextArea((text) => {
+          text.inputEl.rows = 8;
+          text.setValue(formatKanbanCardTemplatesText(effective));
+          text.setPlaceholder('[{"id":"example","name":"Example","body":"- [ ] New card"}]');
+
+          text.onChange((raw) => {
+            const trimmed = raw.trim();
+
+            if (!trimmed) {
+              text.inputEl.removeClass('error');
+              this.applySettingsUpdate({ $unset: [key] } as any);
+              return;
+            }
+
+            const parsed = parseKanbanCardTemplates(trimmed);
+
+            if (parsed.ok === false) {
+              text.inputEl.addClass('error');
+              reportW2SettingProblem(key, `invalid-card-templates:${parsed.reason}`);
+              return;
+            }
+
+            text.inputEl.removeClass('error');
+            this.applySettingsUpdate({ [key]: { $set: parsed.value } } as any);
+          });
+        });
+
+        if (local) resetToGlobal();
+
+        break;
+      }
+
+      case 'saved-views': {
+        if (local) resetToGlobal();
+        break;
+      }
+
+      case 'subtasks': {
+        const normalized = normalizeSubtaskDisplay(effective);
+
+        W2_SUBTASK_FIELDS.forEach((field) => {
+          setting.controlEl.createSpan({
+            cls: 'kanban-plugin__w2-subtask-label',
+            text: t(W2_SUBTASK_LABEL_KEYS[field]),
+          });
+
+          setting.addToggle((component) => {
+            component.setValue(normalized[field]);
+
+            component.onChange((next) => {
+              const current = normalizeSubtaskDisplay(
+                this.getW2SettingValue('subtask-display', local).effective
+              );
+              const updated = { ...current, [field]: next };
+              const anyEnabled = W2_SUBTASK_FIELDS.some((name) => updated[name]);
+
+              if (local || anyEnabled) {
+                this.applySettingsUpdate({ 'subtask-display': { $set: updated } } as any);
+              } else {
+                this.applySettingsUpdate({ $unset: ['subtask-display'] } as any);
+              }
+            });
+          });
+        });
+
+        if (local) resetToGlobal();
+
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  /** Значения новой настройки: локальное, глобальное и документированный дефолт. */
+  private getW2SettingValue(key: W2SettingKey, local: boolean) {
+    const [value, globalValue] = this.getSetting(key as keyof KanbanSettings, local);
+    const fallback = (getDefaultW2KanbanSettings() as Record<string, unknown>)[key];
+    const configured =
+      value !== undefined ? value : globalValue !== undefined ? globalValue : fallback;
+    const effective = key === 'board-style' ? normalizeBoardStyle(configured)
+      : key === 'board-workflow-ui' ? configured === true : configured;
+
+    return { value, globalValue, fallback, effective } as {
+      value: any;
+      globalValue: any;
+      fallback: any;
+      effective: any;
+    };
+  }
+
+  private getW2ScopeNote(key: W2SettingKey, local: boolean, value: unknown, effective: unknown) {
+    const shown = this.describeW2Value(key, effective);
+
+    const label = t(W2_UI_KEYS.currentValue);
+
+    if (!local) return `${label}: ${shown}`;
+
+    return value === undefined
+      ? `${label}: ${t(W2_UI_KEYS.globalValue)} (${shown})`
+      : `${label}: ${t(W2_UI_KEYS.overriddenOnBoard)} (${shown})`;
+  }
+
+  private describeW2Value(key: W2SettingKey, value: unknown): string {
+    if (value === undefined || value === null || value === '') return t(W2_UI_KEYS.valueDefault);
+
+    if (typeof value === 'boolean') {
+      return value ? t(W2_UI_KEYS.valueEnabled) : t(W2_UI_KEYS.valueDisabled);
+    }
+
+    if (Array.isArray(value)) {
+      if (key === 'kanban-saved-views') {
+        if (!value.length) return t(W2_UI_KEYS.valueEmpty);
+
+        const names = value.map((item) => {
+          if (
+            item &&
+            typeof item === 'object' &&
+            typeof (item as Record<string, unknown>).name === 'string'
+          ) {
+            return (item as Record<string, string>).name.trim() || t('Unavailable');
+          }
+
+          return t('Unavailable');
+        });
+
+        return `${value.length}: ${names.join(', ')}`;
+      }
+
+      return value.length ? value.join(', ') : t(W2_UI_KEYS.valueEmpty);
+    }
+
+    if (typeof value === 'object') {
+      const text = key === 'kanban-presets-section-map' ? formatSectionMapText(value) : '';
+
+      return text || t(W2_UI_KEYS.valueEmpty);
+    }
+
+    return String(value);
+  }
+
+  private getW2PathPlaceholder(
+    key: W2SettingKey,
+    defaults: ReturnType<typeof getDefaultW2Paths>
+  ): string {
+    switch (key) {
+      case 'kanban-data-folder':
+        return defaults.dataFolder;
+      case 'kanban-journal-path':
+        return defaults.journalPath;
+      case 'kanban-reports-folder':
+        return defaults.reportsFolder;
+      case 'kanban-snapshots-folder':
+        return defaults.snapshotsFolder;
+      case 'kanban-presets-path':
+        return defaults.presetsPath;
+      default:
+        return '';
+    }
+  }
+
   constructBoardStructurePresetSettings(contentEl: HTMLElement) {
-    const presets = normalizeBoardStructurePresets(
-      this.plugin.settings['board-structure-presets']
-    );
+    const presets = normalizeBoardStructurePresets(this.plugin.getBoardStructurePresets());
+    let pendingPresets = presets;
 
     contentEl.createEl('h3', { text: t('Board structure presets') });
     contentEl.createEl('p', {
       cls: 'setting-item-description',
       text: t(
-        'One preset per line: Name = Lane 1 | Lane 2. Presets are used only for new boards and never change cards of existing boards.'
+        'One preset per line: Name = Lane 1 | Lane 2. Presets are saved to a Markdown file and used only for new boards; existing boards and cards are untouched.'
       ),
     });
 
@@ -1720,9 +2160,28 @@ export class SettingsManager {
         text.setValue(formatPresetsText(presets));
         text.inputEl.rows = 4;
         text.onChange((value) => {
-          this.applySettingsUpdate({
-            'board-structure-presets': { $set: parsePresetsText(value) },
-          });
+          pendingPresets = parsePresetsText(value);
+        });
+      });
+
+    const presetSaveStatus = contentEl.createEl('p', {
+      cls: 'setting-item-description',
+      attr: { role: 'status', 'aria-live': 'polite' },
+    });
+
+    new Setting(contentEl)
+      .setName(t('Save preset list'))
+      .setDesc(t('Write the preset list to the shared Markdown presets file.'))
+      .addButton((button) => {
+        button.setButtonText(t('Save')).onClick(async () => {
+          try {
+            const section = this.plugin.app.workspace.getActiveFile()?.parent?.path;
+            await this.plugin.runtime.presets.savePresets(pendingPresets, section);
+            presetSaveStatus.setText(t('Preset list saved'));
+          } catch (error) {
+            console.warn('[Kanban] Could not save board structure presets.', error);
+            presetSaveStatus.setText(t('Could not save board structure presets'));
+          }
         });
       });
 
