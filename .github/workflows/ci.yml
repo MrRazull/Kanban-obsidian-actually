@@ -37,7 +37,7 @@ jobs:
         run: |
           node tests/build-pure.mjs
           shopt -s globstar
-          node --test tests/**/*.test.mjs
+          node --loader ./.github/scripts/load-typescript-tests.mjs --test tests/**/*.test.mjs
 
   quality-audit:
     name: typecheck + lint (baseline audit)
