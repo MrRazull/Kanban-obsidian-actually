@@ -33,7 +33,11 @@ jobs:
         run: npm run build
 
       - name: Unit tests (pure modules)
-        run: npm test
+        shell: bash
+        run: |
+          node tests/build-pure.mjs
+          shopt -s globstar
+          node --test tests/**/*.test.mjs
 
   quality-audit:
     name: typecheck + lint (baseline audit)
@@ -54,6 +58,6 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Lint (baseline: historical debt)
+      - name: "Lint (baseline: historical debt)"
         run: npm run lint
         continue-on-error: true
