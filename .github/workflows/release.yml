@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - '*'
+      - '!windows-installer-*'
 
 jobs:
   build:
