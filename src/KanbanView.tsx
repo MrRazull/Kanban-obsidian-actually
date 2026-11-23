@@ -7,6 +7,7 @@ import {
   Menu,
   Notice,
   Platform,
+  Scope,
   TFile,
   TextFileView,
   ViewStateResult,
@@ -67,6 +68,8 @@ export class KanbanView extends TextFileView implements HoverParent {
   constructor(leaf: WorkspaceLeaf, plugin: KanbanPlugin) {
     super(leaf);
     this.plugin = plugin;
+    this.scope = new Scope(this.app.scope);
+    this.registerHistoryHotkeys();
     this.emitter = new EventEmitter();
     this.previewCache = new Map();
 
@@ -86,6 +89,48 @@ export class KanbanView extends TextFileView implements HoverParent {
     });
 
     bindMarkdownEvents(this);
+  }
+
+  private registerHistoryHotkeys() {
+    const scope = this.scope;
+    if (!scope) return;
+
+    const app = this.app as any;
+    const registerDefault = (
+      action: 'undo-board-change' | 'redo-board-change',
+      modifiers: ('Mod' | 'Shift')[],
+      keys: string[]
+    ) => {
+      const commandId = `${this.plugin.manifest.id}:${action}`;
+
+      keys.forEach((key) => {
+        scope.register(modifiers, key, (event, context) => {
+          if (event.defaultPrevented || event.isComposing || (event as any).keyCode === 229) return;
+
+          const configuredHotkeys = app.hotkeyManager?.getHotkeys?.(commandId);
+          // Explicit user hotkeys stay attached to the global command. These
+          // scoped defaults apply only while the command has no override.
+          if (Array.isArray(configuredHotkeys)) return;
+
+          const key = event.key.toLowerCase();
+          const matchesZ = context.vkey.toLowerCase() === 'z';
+          const matchesLayoutZ = (event as any).keyCode === 90 && (key === 'z' || key === 'я');
+          if (!matchesZ && !matchesLayoutZ) return;
+
+          const target = event.target as Element | null;
+          if (target?.closest?.('input, textarea, select, [contenteditable="true"], .cm-editor')) return;
+          if (this.app.workspace.getActiveViewOfType(KanbanView) !== this) return;
+
+          const accepted = app.commands?.executeCommandById?.(commandId);
+          return accepted ? false : undefined;
+        });
+      });
+    };
+
+    // Scope.register accepts KeyboardEvent.key. Keep the observed EN/RU key
+    // values and check vkey/VK 90 so a layout remap does not turn Y into undo.
+    registerDefault('undo-board-change', ['Mod'], ['z', 'я']);
+    registerDefault('redo-board-change', ['Mod', 'Shift'], ['Z', 'Я']);
   }
 
   async prerender(board: Board) {
@@ -212,6 +257,10 @@ export class KanbanView extends TextFileView implements HoverParent {
     // Remove draggables from render, as the DOM has already detached
     this.plugin.removeView(this);
     this.emitter.removeAllListeners();
+    const activeEditor = this.activeEditor;
+    if (activeEditor && (this.app.workspace as any).activeEditor === activeEditor) {
+      (this.app.workspace as any).activeEditor = null;
+    }
     this.activeEditor = null;
     this.actionButtons = {};
   }

@@ -39,6 +39,7 @@ const stubs = {
   }
   export class Menu {}
   export class Notice {}
+  export class Scope { register() {} }
   export const Platform = { isMobile: false, isPhone: false };
   export const debounce = callback => callback;`,
   './Settings': `export class SettingsModal {}`, 
@@ -101,6 +102,7 @@ function harness() {
     handleExternalContent() {},
   };
   const plugin = {
+    manifest: { id: 'obsidian-kanban' },
     stateManagers: new Map(),
     getStateManager: () => stateManager,
     removeView(target) {

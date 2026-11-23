@@ -1074,7 +1074,6 @@ export default class KanbanPlugin extends Plugin {
     this.addCommand({
       id: 'undo-board-change',
       name: t('Undo board change'),
-      hotkeys: [{ modifiers: ['Mod'], key: 'Z' }],
       checkCallback: (checking) => {
         const view = app.workspace.getActiveViewOfType(KanbanView);
 
@@ -1099,7 +1098,6 @@ export default class KanbanPlugin extends Plugin {
     this.addCommand({
       id: 'redo-board-change',
       name: t('Redo board change'),
-      hotkeys: [{ modifiers: ['Mod', 'Shift'], key: 'Z' }],
       checkCallback: (checking) => {
         const view = app.workspace.getActiveViewOfType(KanbanView);
 
