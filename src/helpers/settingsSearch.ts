@@ -43,8 +43,8 @@ export interface SettingsSearchResult {
   description: string;
 }
 
-export const wipTags = ['wip', 'limit', 'archive-size', 'max-archive-size'];
-export const completedTags = ['complete', 'completed', 'done'];
+export const wipTags = ['wip', 'limit', 'archive-size', 'max-archive-size', 'лимит', 'максимальное число'];
+export const completedTags = ['complete', 'completed', 'done', 'завершён', 'завершен', 'выполнен', 'архив'];
 
 export function normalizeSettingsQuery(query: unknown): string {
   return String(query ?? '')

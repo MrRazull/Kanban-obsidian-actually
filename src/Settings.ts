@@ -4,6 +4,7 @@ import {
   DropdownComponent,
   Modal,
   PluginSettingTab,
+  SearchComponent,
   Setting,
   ToggleComponent,
 } from 'obsidian';
@@ -26,6 +27,7 @@ import { CardFilterState } from './helpers/cardFilters';
 import {
   SettingsScope,
   filterSettingsEntries,
+  normalizeSettingsQuery,
   type SettingsSearchEntry,
 } from './helpers/settingsSearch';
 import {
@@ -75,8 +77,10 @@ import {
   formatSectionMapText,
   getDefaultW2KanbanSettings,
   getDefaultW2Paths,
+  getW2SettingDescriptor,
   normalizeLaneList,
   normalizeBoardStyle,
+  normalizeCardCreationDate,
   normalizeSubtaskDisplay,
   normalizeVaultPath,
   formatKanbanCardTemplatesText,
@@ -86,6 +90,14 @@ import {
 } from './settings/w2Settings';
 
 const numberRegEx = /^\d+(?:\.\d+)?$/;
+const PRIMARY_W2_SETTINGS: W2SettingKey[] = ['board-style', 'board-workflow-ui', 'card-creation-date'];
+
+function normalizeW2ControlValue(key: W2SettingKey, value: unknown): unknown {
+  if (key === 'board-style') return normalizeBoardStyle(value);
+  if (key === 'card-creation-date') return normalizeCardCreationDate(value);
+  if (key === 'board-workflow-ui') return value === true;
+  return value;
+}
 
 /** Волна 2: ключи, значения которых — пути от корня vault. */
 const W2_PATH_KEYS: W2SettingKey[] = [
@@ -252,6 +264,8 @@ export class SettingsManager {
   private acceptedSettings: KanbanSettings;
   private settingsRevision = 0;
   private w2SaveStatus: HTMLElement | null = null;
+  private settingSourceUpdates: Array<() => void> = [];
+  private readonly settingsWindow = window;
 
   constructor(plugin: KanbanPlugin, config: SettingsManagerConfig, settings: KanbanSettings) {
     this.app = plugin.app;
@@ -262,15 +276,20 @@ export class SettingsManager {
   }
 
   applySettingsUpdate(spec: Spec<KanbanSettings>) {
-    this.win.clearTimeout(this.applyDebounceTimer);
+    this.settingsWindow.clearTimeout(this.applyDebounceTimer);
     this.settings = update(this.settings, spec);
     const next = this.settings;
     const revision = ++this.settingsRevision;
+    this.settingSourceUpdates.forEach((refresh) => refresh());
 
-    this.applyDebounceTimer = this.win.setTimeout(async () => {
+    // Save from the plugin window so closing a settings popout does not cancel the write.
+    this.applyDebounceTimer = this.settingsWindow.setTimeout(async () => {
       const accepted = await this.config.onSettingsChange(next);
       if (accepted === false) {
-        if (this.settingsRevision === revision) this.settings = this.acceptedSettings;
+        if (this.settingsRevision === revision) {
+          this.settings = this.acceptedSettings;
+          this.settingSourceUpdates.forEach((refresh) => refresh());
+        }
         this.w2SaveStatus?.setText(t('Settings were not saved. Reopen this panel to reload saved values.'));
       } else {
         this.acceptedSettings = next;
@@ -289,62 +308,97 @@ export class SettingsManager {
 
   constructUI(contentEl: HTMLElement, heading: string, local: boolean) {
     this.win = contentEl.win;
+    this.settingSourceUpdates = [];
 
-    const { templateFiles, vaultFolders, templateWarning } = getListOptions(this.app);
+    contentEl.addClass(c('settings-panel'));
+    contentEl.dataset.kanbanSettingsScope = local ? 'board' : 'global';
+    contentEl.createEl('h3', { text: heading, cls: c('settings-heading') });
+    contentEl.createEl('p', {
+      cls: 'setting-item-description',
+      text: local
+        ? t('These settings will take precedence over the default Kanban board settings.')
+        : t('Set the default Kanban board settings. Settings can be overridden on a board-by-board basis.'),
+    });
+    const search = contentEl.createDiv({ cls: c('settings-search') });
+    const primary = contentEl.createDiv({ cls: c('settings-primary') });
+    primary.createEl('h4', { text: t('Appearance and cards') });
+    for (const key of PRIMARY_W2_SETTINGS) {
+      const descriptor = getW2SettingDescriptor(key);
+      if (descriptor) this.buildW2SettingRow(primary, descriptor, local, true);
+    }
+    this.constructCheckboxSetting(primary, local);
+    this.w2SaveStatus = contentEl.createEl('p', {
+      cls: `setting-item-description ${c('settings-save-status')}`,
+      attr: { role: 'status' },
+    });
 
-    contentEl.createEl('h3', { text: heading });
+    const more = contentEl.createEl('details', { cls: c('settings-more') });
+    more.createEl('summary', { text: t('Other settings') });
+    const moreContent = more.createDiv({ cls: c('settings-more-content') });
+    let rendered = false;
+    const renderMore = () => {
+      if (rendered) return;
+      rendered = true;
+      this.constructAdvancedSettings(moreContent, local);
+      if (!local) this.constructBoardStructurePresetSettings(moreContent);
+    };
+    more.addEventListener('toggle', () => {
+      if (more.open) renderMore();
+    });
+    this.attachSettingsSearch(search, primary, more, renderMore, local);
+  }
 
+  private constructCheckboxSetting(contentEl: HTMLElement, local: boolean) {
+    const key = 'show-checkboxes';
+    const setting = new Setting(contentEl)
+      .setName(t('Display card checkbox'))
+      .setDesc(t('When toggled, a checkbox will be displayed with each card'));
+    setting.settingEl.dataset.kanbanSetting = key;
+    let toggleComponent!: ToggleComponent;
+    setting.addToggle((toggle) => {
+      toggleComponent = toggle;
+      const [value, globalValue] = this.getSetting(key, local);
+      toggle.setValue(Boolean(value === undefined ? globalValue : value));
+      toggle.onChange((next) => this.applySettingsUpdate({ [key]: { $set: next } }));
+    });
     if (local) {
-      contentEl.createEl('p', {
-        text: t('These settings will take precedence over the default Kanban board settings.'),
+      this.addPrimaryInheritance(setting, key, () => {
+        const [, globalValue] = this.getSetting(key, true);
+        toggleComponent.setValue(Boolean(globalValue));
       });
     } else {
-      contentEl.createEl('p', {
-        text: t(
-          'Set the default Kanban board settings. Settings can be overridden on a board-by-board basis.'
-        ),
+      addW2ResetButton({
+        setting,
+        manager: this,
+        key,
+        onReset: () => toggleComponent.setValue(false),
       });
     }
+  }
 
-    new Setting(contentEl)
-      .setName(t('Display card checkbox'))
-      .setDesc(t('When toggled, a checkbox will be displayed with each card'))
-      .then((setting) => {
-        let toggleComponent: ToggleComponent;
-
-        setting
-          .addToggle((toggle) => {
-            toggleComponent = toggle;
-
-            const [value, globalValue] = this.getSetting('show-checkboxes', local);
-
-            if (value !== undefined) {
-              toggle.setValue(value as boolean);
-            } else if (globalValue !== undefined) {
-              toggle.setValue(globalValue as boolean);
-            }
-
-            toggle.onChange((newValue) => {
-              this.applySettingsUpdate({
-                'show-checkboxes': {
-                  $set: newValue,
-                },
-              });
-            });
-          })
-          .addExtraButton((b) => {
-            b.setIcon('lucide-rotate-ccw')
-              .setTooltip(t('Reset to default'))
-              .onClick(() => {
-                const [, globalValue] = this.getSetting('show-checkboxes', local);
-                toggleComponent.setValue(!!globalValue);
-
-                this.applySettingsUpdate({
-                  $unset: ['show-checkboxes'],
-                });
-              });
-          });
+  private addPrimaryInheritance(setting: Setting, key: keyof KanbanSettings, onReset?: () => void) {
+    const source = addW2ScopeNote(setting, '');
+    let control!: HTMLButtonElement;
+    setting.addButton((button) => {
+      control = button.buttonEl;
+      control.addClass(c('settings-inherit'));
+      button.setButtonText(t('Use all-board setting')).onClick(() => {
+        onReset?.();
+        // Some native controls invoke onChange when their displayed value is updated.
+        this.applySettingsUpdate({ $unset: [key] });
       });
+    });
+    const refresh = () => {
+      const inherited = this.settings[key] === undefined;
+      source.setText(t(inherited ? 'Inherits from all boards' : 'Set for this board'));
+      control.hidden = inherited;
+    };
+    this.settingSourceUpdates.push(refresh);
+    refresh();
+  }
+
+  private constructAdvancedSettings(contentEl: HTMLElement, local: boolean) {
+    const { templateFiles, vaultFolders, templateWarning } = getListOptions(this.app);
 
     new Setting(contentEl)
       .setName(t('New line trigger'))
@@ -1687,93 +1741,86 @@ export class SettingsManager {
           });
       });
     this.constructW2Settings(contentEl, local);
-
-    this.attachSettingsSearch(contentEl, local);
   }
 
-  /** B6.7: поиск по настройкам. Только скрывает строки, значения не меняет. */
-  attachSettingsSearch(contentEl: HTMLElement, local: boolean) {
-    const rows = Array.from(contentEl.querySelectorAll('.setting-item')) as HTMLElement[];
-    const entries: SettingsSearchEntry[] = rows.map((row, index) => ({
-      key: `row-${index}`,
-      label: (row.querySelector('.setting-item-name')?.textContent || '').trim(),
-      description: (row.querySelector('.setting-item-description')?.textContent || '').trim(),
-      scope: (local ? 'local' : 'global') as SettingsScope,
-    }));
-
-    const wrapper = contentEl.createDiv({ cls: 'kanban-plugin__settings-search' });
-    contentEl.prepend(wrapper);
-
+  private attachSettingsSearch(
+    wrapper: HTMLElement,
+    primary: HTMLElement,
+    more: HTMLDetailsElement,
+    renderMore: () => void,
+    local: boolean
+  ) {
+    const search = new SearchComponent(wrapper).setPlaceholder(t('Search settings'));
+    search.inputEl.addClass(c('settings-search-input'));
+    search.inputEl.setAttribute('aria-label', t('Search settings'));
     const notice = wrapper.createEl('p', {
-      cls: 'setting-item-description kanban-plugin__settings-search-notice',
-      text: '',
+      cls: `setting-item-description ${c('settings-search-notice')}`,
+      attr: { role: 'status' },
+    });
+    let query = '';
+    let previousOpen: boolean | null = null;
+    const options = { wipOnly: false, completedOnly: false };
+    const apply = () => {
+      const active = Boolean(normalizeSettingsQuery(query)) || options.wipOnly || options.completedOnly;
+      if (active) {
+        previousOpen ??= more.open;
+        renderMore();
+      }
+      const rows = [
+        ...Array.from(primary.querySelectorAll<HTMLElement>('.setting-item')),
+        ...Array.from(more.querySelectorAll<HTMLElement>('.setting-item')),
+      ];
+      const scope: SettingsScope = local ? 'local' : 'global';
+      const entries: SettingsSearchEntry[] = rows.map((row, index) => ({
+        key: row.dataset.kanbanSetting || `row-${index}`,
+        label: (row.querySelector('.setting-item-name')?.textContent || '').trim(),
+        description: (row.querySelector('.setting-item-description')?.textContent || '').trim(),
+        scope,
+      }));
+      const result = filterSettingsEntries(entries, query, options);
+      const matched = new Set(result.matched);
+      let foundPrimary = false;
+      let foundMore = false;
+      rows.forEach((row, index) => {
+        const found = matched.has(entries[index]);
+        row.hidden = !found;
+        if (found) {
+          if (primary.contains(row)) foundPrimary = true;
+          else foundMore = true;
+        }
+      });
+      primary.hidden = active && !foundPrimary;
+      more.hidden = active && !foundMore;
+      more.toggleClass(c('settings-filtering'), active);
+      if (active) {
+        more.open = foundMore;
+      } else if (previousOpen !== null) {
+        more.open = previousOpen;
+        previousOpen = null;
+      }
+      notice.setText(active ? `${t('Shown matches')}: ${matched.size} / ${result.total}` : '');
+    };
+
+    search.onChange((value) => {
+      query = value;
+      apply();
     });
 
-    let query = '';
-    const options = {
-      onlyLocal: false,
-      onlyChanged: false,
-      wipOnly: false,
-      completedOnly: false,
-    };
-
-    const apply = () => {
-      const result = filterSettingsEntries(entries, query, options);
-
-      rows.forEach((row, index) => {
-        const visible = result.matched.some((entry) => entry.key === `row-${index}`);
-        row.toggleClass('kanban-plugin__setting-hidden', !visible);
-        row.style.display = visible ? '' : 'none';
-      });
-
-      notice.setText(
-        result.filtered
-          ? `${t('Shown matches')}: ${result.matched.length} / ${result.total}`
-          : `${t('Shown all settings')}: ${result.total}`
-      );
-    };
-
-    new Setting(wrapper)
-      .setName(t('Search settings'))
-      .setDesc(t('Filter settings by name. Hidden settings are not reset.'))
-      .addText((text) => {
-        text.inputEl.addClass('kanban-plugin__settings-search-input');
-        text.onChange((value) => {
-          query = value;
-          apply();
-        });
-      });
-
-    new Setting(wrapper)
-      .setName(t('Scope'))
-      .addDropdown((dropdown) => {
-        dropdown.addOption('all', t('All'));
-        dropdown.addOption('local', t('Local'));
-        dropdown.addOption('global', t('Global'));
-        dropdown.setValue('all');
-        dropdown.onChange((value) => {
-          options.onlyLocal = value === 'local';
-          apply();
-        });
-      });
-
-    new Setting(wrapper).setName(t('Only WIP settings')).addToggle((toggle) => {
-      toggle.setValue(false);
+    const filters = wrapper.createEl('details', { cls: c('settings-search-filters') });
+    filters.createEl('summary', { text: t('Search filters') });
+    new Setting(filters).setName(t('Only WIP settings')).addToggle((toggle) => {
       toggle.onChange((value) => {
         options.wipOnly = value;
         apply();
       });
     });
 
-    new Setting(wrapper).setName(t('Only completed settings')).addToggle((toggle) => {
-      toggle.setValue(false);
+    new Setting(filters).setName(t('Only completed settings')).addToggle((toggle) => {
       toggle.onChange((value) => {
         options.completedOnly = value;
         apply();
       });
     });
-
-    apply();
   }
 
   /**
@@ -1786,16 +1833,16 @@ export class SettingsManager {
    */
   constructW2Settings(contentEl: HTMLElement, local: boolean) {
     contentEl.createEl('h3', { text: t(W2_UI_KEYS.sectionTitle) });
-    contentEl.createEl('p', {
-      cls: 'setting-item-description',
-      text: local ? t(W2_UI_KEYS.boardIntro) : t(W2_UI_KEYS.globalIntro),
-    });
-    this.w2SaveStatus = contentEl.createEl('p', { cls: 'setting-item-description', attr: { role: 'status', 'aria-live': 'polite' } });
 
     const groups: W2Group[] = ['storage', 'presets', 'dates', 'display'];
 
     groups.forEach((group) => {
-      const rows = W2_SETTINGS_CATALOG.filter((descriptor) => descriptor.group === group && W2_IMPLEMENTED_SETTING_KEYS.includes(descriptor.key));
+      const rows = W2_SETTINGS_CATALOG.filter(
+        (descriptor) =>
+          descriptor.group === group &&
+          W2_IMPLEMENTED_SETTING_KEYS.includes(descriptor.key) &&
+          !PRIMARY_W2_SETTINGS.includes(descriptor.key)
+      );
 
       if (!rows.length) return;
 
@@ -1806,17 +1853,27 @@ export class SettingsManager {
     });
   }
 
-  private buildW2SettingRow(contentEl: HTMLElement, descriptor: W2SettingDescriptor, local: boolean) {
+  private buildW2SettingRow(
+    contentEl: HTMLElement,
+    descriptor: W2SettingDescriptor,
+    local: boolean,
+    primary = false
+  ) {
     const key = descriptor.key;
-    const { value, globalValue, fallback, effective } = this.getW2SettingValue(key, local);
+    const { value, fallback, effective } = this.getW2SettingValue(key, local);
 
     const setting = new Setting(contentEl)
       .setName(t(descriptor.labelKey))
       .setDesc(t(descriptor.descKey));
 
-    addW2ScopeNote(setting, this.getW2ScopeNote(key, local, value, effective));
+    setting.settingEl.dataset.kanbanSetting = key;
+    if (!primary) addW2ScopeNote(setting, this.getW2ScopeNote(key, local, value, effective));
 
     const resetToGlobal = (after?: () => void) => {
+      if (primary) {
+        this.addPrimaryInheritance(setting, key, after);
+        return;
+      }
       addW2ResetButton({
         setting,
         manager: this,
@@ -1838,9 +1895,10 @@ export class SettingsManager {
         });
 
         if (local) {
-          resetToGlobal(() => toggle.setValue(
-            key === 'board-workflow-ui' ? (globalValue ?? fallback) === true : Boolean(globalValue ?? fallback)
-          ));
+          resetToGlobal(() => {
+            const inherited = this.plugin.settings[key] ?? fallback;
+            toggle.setValue(key === 'board-workflow-ui' ? inherited === true : Boolean(inherited));
+          });
         }
 
         break;
@@ -1860,10 +1918,8 @@ export class SettingsManager {
 
         if (local) {
           resetToGlobal(() => {
-            const inherited = key === 'board-style'
-              ? normalizeBoardStyle(globalValue ?? fallback)
-              : globalValue ?? fallback ?? '';
-            dropdown.setValue(String(inherited));
+            const inherited = normalizeW2ControlValue(key, this.plugin.settings[key] ?? fallback);
+            dropdown.setValue(String(inherited ?? ''));
           });
         }
 
@@ -2058,10 +2114,7 @@ export class SettingsManager {
   private getW2SettingValue(key: W2SettingKey, local: boolean) {
     const [value, globalValue] = this.getSetting(key as keyof KanbanSettings, local);
     const fallback = (getDefaultW2KanbanSettings() as Record<string, unknown>)[key];
-    const configured =
-      value !== undefined ? value : globalValue !== undefined ? globalValue : fallback;
-    const effective = key === 'board-style' ? normalizeBoardStyle(configured)
-      : key === 'board-workflow-ui' ? configured === true : configured;
+    const effective = normalizeW2ControlValue(key, value ?? globalValue ?? fallback);
 
     return { value, globalValue, fallback, effective } as {
       value: any;
@@ -2233,6 +2286,8 @@ export class SettingsManager {
 
   cleanUp() {
     this.win = null;
+    this.settingSourceUpdates = [];
+    this.w2SaveStatus = null;
     this.cleanupFns.forEach((fn) => fn());
     this.cleanupFns = [];
   }
@@ -2281,7 +2336,10 @@ export class KanbanSettingsTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.addClass(c('board-settings-modal'));
 
-    this.settingsManager.constructUI(containerEl, t('Kanban Plugin'), false);
-    this.settingsManager.constructBoardStructurePresetSettings(containerEl);
+    this.settingsManager.constructUI(containerEl, t('For all boards'), false);
+  }
+
+  hide() {
+    this.settingsManager.cleanUp();
   }
 }

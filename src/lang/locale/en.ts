@@ -370,7 +370,14 @@ const en = {
 
 
   // B6.7: settings search
-  'Search settings': 'Search settings',
+  'Search settings': 'Find a setting',
+  'For all boards': 'For all boards',
+  'Appearance and cards': 'Appearance and cards',
+  'Other settings': 'Other settings',
+  'Search filters': 'Search filters',
+  'Inherits from all boards': 'Uses the setting for all boards',
+  'Set for this board': 'Set for this board',
+  'Use all-board setting': 'Use the setting for all boards',
   'Filter settings by name. Hidden settings are not reset.': 'Filter settings by name. Hidden settings are not reset.',
   'Scope': 'Scope',
   'All': 'All',
@@ -417,7 +424,7 @@ const en = {
   'Board display': 'Board display',
   'Board controls': 'Board controls',
   'Board appearance': 'Board appearance',
-  'Enhanced board interface': 'Enhanced board interface',
+  'Enhanced board interface': 'Details and discussion',
   'Show clearer cards, task dates, column navigation, card details and meeting discussion.':
     'Show clearer cards, task dates, column navigation, card details and meeting discussion.',
   'Board selection': 'Card selection filters',
@@ -492,7 +499,7 @@ const en = {
   'Subtask checkboxes': 'Subtask checkboxes',
   'Off': 'Off',
   'On': 'On',
-  'Current': 'Current',
+  'Current': 'Standard',
   'Quiet cards': 'Quiet cards',
   'Thin lines': 'Thin lines',
   'Light panels': 'Light panels',

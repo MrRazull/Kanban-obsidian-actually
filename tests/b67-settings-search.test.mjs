@@ -80,6 +80,39 @@ test('правила WIP и completed сужают список', () => {
   assert.match(filterSettingsEntries(entries, '', { wipOnly: true }).description, /WIP/);
 });
 
+test('фильтры распознают русские названия лимитов и выполненных карточек', () => {
+  const wipEntries = [
+    { key: 'option-one', label: 'Лимит активных карточек', scope: 'global' },
+    { key: 'option-two', label: 'Максимальное число карточек', scope: 'global' },
+  ];
+  const completedEntries = [
+    { key: 'option-three', label: 'Завершённая карточка', scope: 'global' },
+    { key: 'option-four', label: 'Завершенная карточка', scope: 'global' },
+    { key: 'option-five', label: 'Выполненные задачи', scope: 'global' },
+    { key: 'option-six', label: 'Архив задач', scope: 'global' },
+  ];
+  const allEntries = [...wipEntries, ...completedEntries];
+
+  assert.deepEqual(
+    filterSettingsEntries(allEntries, '', { wipOnly: true }).matched.map((entry) => entry.key),
+    ['option-one', 'option-two']
+  );
+  assert.deepEqual(
+    filterSettingsEntries(allEntries, '', { completedOnly: true }).matched.map((entry) => entry.key),
+    ['option-three', 'option-four', 'option-five', 'option-six']
+  );
+});
+
+test('поиск находит идентификатор настройки при локализованной подписи', () => {
+  const entry = {
+    key: 'max-archive-size',
+    label: 'Максимальный размер архива',
+    scope: 'global',
+  };
+
+  assert.equal(matchesSettingsQuery(entry, 'max-archive-size'), true);
+});
+
 test('WIP-лимит нормализуется и не принимает мусор', () => {
   assert.equal(normalizeWipLimit(5), 5);
   assert.equal(normalizeWipLimit('7'), 7);

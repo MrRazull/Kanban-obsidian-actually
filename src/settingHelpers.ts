@@ -53,7 +53,7 @@ export function addW2SelectOptions(dropdown: DropdownComponent, options: W2Selec
  * («переопределено на доске» vs «глобальное»). Требование D36.
  */
 export function addW2ScopeNote(setting: Setting, note: string) {
-  setting.descEl.createDiv({
+  return setting.descEl.createDiv({
     cls: 'kanban-plugin__w2-scope',
     text: note,
   });

@@ -7,14 +7,19 @@ import { buildSettingsPatch } from './.build/settingsBlock.js';
 
 const ui = `
   export class Setting {
-    constructor() { this.controls=[];this.controlEl={createSpan(){}};globalThis.__w2Rows.push(this); }
+    constructor() { this.controls=[];this.controlEl={createSpan(){}};this.settingEl={dataset:{}};globalThis.__w2Rows.push(this); }
     setName(name){this.name=name;return this;} setDesc(desc){this.desc=desc;return this;}
-    addToggle(fn){const c={options:[],inputEl:{addClass(){},removeClass(){}},setValue(v){this.value=v;return this;},onChange(fn){this.change=fn;return this;}};fn(c);this.controls.push(c);return this;}
+    addToggle(fn){const c={options:[],inputEl:{addClass(){},removeClass(){}},setValue(v){if(this.value!==v){this.value=v;this.change?.(v);}return this;},onChange(fn){this.change=fn;return this;}};fn(c);this.controls.push(c);return this;}
     addText(fn){return this.addToggle(c=>{c.setPlaceholder=()=>c;fn(c);});}
     addDropdown(fn){return this.addToggle(c=>{c.addOption=(value,label)=>{c.options.push({value,label});return c;};fn(c);});}
     addTextArea(fn){return this.addText(fn);}
-    addButton(fn){const c={setButtonText(){return this;},onClick(fn){this.click=fn;return this;}};fn(c);this.controls.push(c);return this;}
+    addButton(fn){const c={buttonEl:{addClass(){},hidden:false},setButtonText(){return this;},onClick(fn){this.click=fn;return this;}};fn(c);this.controls.push(c);return this;}
     then(fn){fn(this);return this;}
+  }
+  export class SearchComponent {
+    inputEl={addClass(){},setAttribute(){}};
+    setPlaceholder(){return this;}
+    onChange(){return this;}
   }
   export class Modal {} export class PluginSettingTab {} export class DropdownComponent {} export class ToggleComponent {};
 `;
@@ -25,7 +30,7 @@ const stubs = {
   './dnd/util/getWindow':`export const getParentWindow=()=>globalThis;`,
   './lang/helpers':`export const t=s=>s;`,
   './parsers/common':`export const frontmatterKey='kanban-plugin';`,
-  './settingHelpers':`export const addW2ResetButton=({setting,manager,key,onReset})=>{setting.hasReset=true;setting.reset=()=>{onReset?.();manager.applySettingsUpdate({$unset:[key]});};},addW2ScopeNote=(setting,note)=>{setting.scopeNote=note;},addW2SelectOptions=(dropdown,options)=>options.forEach(option=>dropdown.addOption(option.value,option.labelKey)),
+  './settingHelpers':`export const addW2ResetButton=({setting,manager,key,onReset})=>{setting.hasReset=true;setting.reset=()=>{onReset?.();manager.applySettingsUpdate({$unset:[key]});};},addW2ScopeNote=(setting,note)=>{setting.scopeNote=note;return {setText(value){setting.scopeNote=value;}};},addW2SelectOptions=(dropdown,options)=>options.forEach(option=>dropdown.addOption(option.value,option.labelKey)),
     createSearchSelect=()=>{},getListOptions=()=>({}),defaultDateTrigger='@',defaultMetadataPosition='',defaultTimeTrigger='';`,
   './settings/DateColorSettings':`export const cleanUpDateSettings=()=>{},renderDateSettings=()=>{};`,
   './settings/MetadataSettings':`export const cleanupMetadataSettings=()=>{},renderMetadataSettings=()=>{};`,
@@ -39,23 +44,40 @@ const bundled=await build({entryPoints:['src/Settings.ts'],bundle:true,write:fal
   }}]});
 const {SettingsManager,settingKeyLookup}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 
+function settingsContainer(win) {
+  return {
+    win,
+    dataset:{},
+    createEl:()=>settingsContainer(win),
+    createDiv:()=>settingsContainer(win),
+    setText(){},
+    setAttribute(){},
+    addClass(){},
+    addEventListener(){},
+  };
+}
+
 function harness(local=true,globalSettings={},boardSettings=local?{}:globalSettings) {
   globalThis.__w2Rows=[];
   let output,callbacks=new Map(),nextTimer=0;
+  const win={setTimeout(fn){callbacks.set(++nextTimer,fn);return nextTimer;},clearTimeout(id){callbacks.delete(id);}};
+  globalThis.window=win;
   const manager=new SettingsManager(
     {app:{},settings:globalSettings},
     {onSettingsChange:s=>{output=s;}},
     boardSettings
   );
-  manager.win={setTimeout(fn){callbacks.set(++nextTimer,fn);return nextTimer;},clearTimeout(id){callbacks.delete(id);}};
-  const content={createEl:()=>({setText(){},setAttribute(){}})};
+  const content=settingsContainer(win);
+  manager.constructUI(content,local?'Example board':'For all boards',local);
+  const primary=globalThis.__w2Rows.map(row=>row.settingEl.dataset.kanbanSetting).filter(Boolean);
   manager.constructW2Settings(content,local);
-  return {manager,rows:globalThis.__w2Rows,output:()=>output,
+  return {manager,primary,rows:globalThis.__w2Rows,output:()=>output,
     async flush(){for(const [id,fn] of [...callbacks]){callbacks.delete(id);await fn();}}};
 }
 
 test('root-integrated storage, creation, archive, preset and saved-view rows are visible',()=>{
   const h=harness();
+  assert.deepEqual(h.primary,['board-style','board-workflow-ui','card-creation-date','show-checkboxes']);
   const names=h.rows.map(row=>row.name);
   for(const name of ['Plugin data folder','Journal path','Reports folder','Snapshots folder','Shared presets file',
     'Presets per section','Section presets map','Card templates','Card creation date','Creation date format',
@@ -90,6 +112,7 @@ test('board appearance offers four choices, persists global and board values, an
   assert.equal(settingKeyLookup.has('board-style'),true,
     'StateManager must recognize board appearance as a persisted setting');
   const global=harness(false);
+  assert.equal(global.rows.find(row=>row.name==='Card creation date').controls[0].value,'off');
   const globalRow=global.rows.find(row=>row.name==='Board appearance');
   assert.ok(globalRow,'global appearance setting is visible');
   assert.equal(globalRow.controls[0].value,'classic');
@@ -107,7 +130,9 @@ test('board appearance offers four choices, persists global and board values, an
   const board=harness(true,{'board-style':'refined'},{'board-style':'panels'});
   const boardRow=board.rows.find(row=>row.name==='Board appearance');
   assert.equal(boardRow.controls[0].value,'panels','a board override wins over the global value');
-  assert.ok(boardRow.hasReset,'board settings expose the existing reset-to-global control');
+  const reset=boardRow.controls[1];
+  assert.equal(reset.buttonEl.hidden,false,'board settings expose the reset-to-global control');
+  assert.equal(boardRow.scopeNote,'Set for this board');
   boardRow.controls[0].change('lines');
   await board.flush();
   assert.equal(board.output()['board-style'],'lines');
@@ -116,13 +141,15 @@ test('board appearance offers four choices, persists global and board values, an
   assert.equal(reloaded.rows.find(row=>row.name==='Board appearance').controls[0].value,'lines',
     'a saved board override remains selected after reload');
 
-  boardRow.reset();
+  reset.click();
   await board.flush();
   assert.equal(board.output()['board-style'],undefined,'reset removes the board override');
   assert.equal(board.manager.getW2SettingValue('board-style',true).effective,'refined',
     'after reset, the board inherits the saved global style');
   assert.equal(boardRow.controls[0].value,'refined',
     'the open settings row immediately shows the inherited style after reset');
+  assert.equal(boardRow.scopeNote,'Inherits from all boards');
+  assert.equal(reset.buttonEl.hidden,true);
 });
 
 test('card template JSON editor saves validated arrays and rejects malformed entries',async()=>{
@@ -140,6 +167,18 @@ test('card template JSON editor saves validated arrays and rejects malformed ent
   ]));
   await invalid.flush();
   assert.equal(invalid.manager.settings['kanban-card-templates'],undefined);
+});
+
+test('the board toggle resets to the global value without saving an explicit override',async()=>{
+  const board=harness(true,{'board-workflow-ui':true},{'board-workflow-ui':false});
+  const row=board.rows.find(setting=>setting.settingEl.dataset.kanbanSetting==='board-workflow-ui');
+  const [toggle,reset]=row.controls;
+  assert.equal(toggle.value,false);
+  reset.click();
+  await board.flush();
+  assert.equal(toggle.value,true);
+  assert.equal(board.output()['board-workflow-ui'],undefined);
+  assert.equal(row.scopeNote,'Inherits from all boards');
 });
 
 test('saved-view Settings row summarizes definitions and resets board overrides without duplicating CRUD',()=>{
@@ -184,14 +223,11 @@ test('legacy structure preset editor loads the file-backed list and saves only o
 });
 
 test('subtask controls update only their own fields and leave legacy show-checkboxes alone',async()=>{
-  const source=readFileSync(new URL('../src/Settings.ts',import.meta.url),'utf8');
-  assert.match(source,/setName\(t\('Display card checkbox'\)\)/);
-  assert.match(source,/getSetting\('show-checkboxes', local\)/);
-
   const h=harness(true,{
     'show-checkboxes':true,
     'subtask-display':{indicator:true,cardCheckbox:false,subtaskText:false,subtaskCheckbox:false},
   });
+  assert.equal(h.rows.find(row=>row.name==='Display card checkbox').controls[0].value,true);
   const controls=h.rows.find(row=>row.name==='Subtask display').controls;
   controls[1].change(true);
   controls[2].change(true);
