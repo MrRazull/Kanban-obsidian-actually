@@ -3,6 +3,11 @@ import classcat from 'classcat';
 import { Notice, moment } from 'obsidian';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'preact/compat';
 import { KanbanView } from 'src/KanbanView';
+import type {
+  CapturedCardRevealRequest,
+  CapturedCardRevealResult,
+  CapturedCardRevealStatus,
+} from 'src/KanbanView';
 import { StateManager } from 'src/StateManager';
 import { useIsAnythingDragging } from 'src/dnd/components/DragOverlay';
 import { ScrollContainer } from 'src/dnd/components/ScrollContainer';
@@ -60,6 +65,13 @@ interface ActiveCardReveal {
   itemId: string;
   laneId: string;
   fromWorkspace?: boolean;
+  captureRequestId?: number;
+  capturedStatus?: Extract<CapturedCardRevealStatus, 'opened' | 'revealed' | 'details-only'>;
+}
+
+interface CapturedCardContext extends CapturedCardRevealRequest {
+  itemId: string;
+  laneId: string;
 }
 
 type RevealScrollPosition =
@@ -182,10 +194,14 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   const [selectedCardIds, setSelectedCardIds] = useState<Set<string>>(() => new Set());
   const [hiddenSelectedCount, setHiddenSelectedCount] = useState(0);
   const [bulkActionBusy, setBulkActionBusy] = useState(false);
+  const [pendingCapturedReveal, setPendingCapturedReveal] = useState<CapturedCardRevealRequest | null>(null);
+  const [capturedCardContext, setCapturedCardContext] = useState<CapturedCardContext | null>(null);
   const bulkActionSequenceRef = useRef(0);
   const bulkActionInProgressRef = useRef(false);
   const currentFilePathRef = useRef(filePath);
   currentFilePathRef.current = filePath;
+  const capturedCardContextRef = useRef(capturedCardContext);
+  capturedCardContextRef.current = capturedCardContext;
   const revealRestoreRef = useRef<RevealRestoreState | null>(null);
   const revealTimerRef = useRef<number | null>(null);
   const revealHighlightRef = useRef<HTMLElement | null>(null);
@@ -336,17 +352,58 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   useEffect(() => {
     const onRevealRequest = (blockId: string) => {
       view.consumePendingBlockReveal();
+      if (workspace.detailsOnly) workspace.close(false);
+      setPendingCapturedReveal(null);
+      setCapturedCardContext(null);
+      setActiveReveal(null);
       setPendingRevealBlockId(blockId);
     };
 
+    const onCapturedRevealRequest = () => {
+      const request = view.consumePendingCapturedCardReveal();
+      if (workspace.detailsOnly) workspace.close(false);
+      setPendingRevealBlockId(null);
+      setActiveReveal(null);
+      setCapturedCardContext(null);
+      setPendingCapturedReveal(request);
+    };
+
+    const onCapturedRevealComplete = (requestId: number, result: CapturedCardRevealResult) => {
+      setPendingCapturedReveal((current) => current?.id === requestId ? null : current);
+      if (result.status === 'opened' || result.status === 'revealed' || result.status === 'details-only') return;
+
+      const context = capturedCardContextRef.current;
+      if (context?.id === requestId) {
+        setCapturedCardContext(null);
+        if (context.options.detailsOnly) workspace.close(false);
+      }
+      setActiveReveal((current) => current?.captureRequestId === requestId ? null : current);
+    };
+
+    const onClearCardReveals = () => {
+      if (workspace.detailsOnly) workspace.close(false);
+      setPendingRevealBlockId(null);
+      setPendingCapturedReveal(null);
+      setCapturedCardContext(null);
+      setActiveReveal(null);
+    };
+
     view.emitter.on('reveal-card-block', onRevealRequest);
+    view.emitter.on('reveal-captured-card', onCapturedRevealRequest);
+    view.emitter.on('captured-card-reveal-complete', onCapturedRevealComplete);
+    view.emitter.on('clear-card-reveals', onClearCardReveals);
     const pending = view.consumePendingBlockReveal();
     if (pending) setPendingRevealBlockId(pending);
+    const pendingCaptured = view.consumePendingCapturedCardReveal();
+    if (pendingCaptured) setPendingCapturedReveal(pendingCaptured);
 
     return () => {
       view.emitter.off('reveal-card-block', onRevealRequest);
+      view.emitter.off('reveal-captured-card', onCapturedRevealRequest);
+      view.emitter.off('captured-card-reveal-complete', onCapturedRevealComplete);
+      view.emitter.off('clear-card-reveals', onClearCardReveals);
     };
-  }, [view]);
+  }, [view, workspace.close, workspace.detailsOnly]);
 
   useEffect(() => {
     if (!pendingRevealBlockId || !boardData) return;
@@ -386,12 +443,83 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
     });
   }, [pendingRevealBlockId, boardData, view]);
 
-  const workspaceItems = useMemo(() => workflowUi && boardData
+  useEffect(() => {
+    if (!pendingCapturedReveal || !boardData) return;
+    const request = pendingCapturedReveal;
+    if (!view.isCapturedCardRevealPending(request.id)) {
+      setPendingCapturedReveal((current) => current?.id === request.id ? null : current);
+      return;
+    }
+
+    const target = findBlockTarget(boardData, request.blockId);
+    if (target.status === 'archived' || target.status === 'missing') {
+      view.completeCapturedCardReveal(request.id, { status: target.status });
+      setActiveReveal(null);
+      new Notice(t(target.status === 'archived' ? 'The linked card is in the archive.' : 'The linked card was not found.'));
+      return;
+    }
+
+    if (!revealRestoreRef.current) {
+      const win = view.getWindow();
+      const activeElement = win.document.activeElement;
+      const focusElement =
+        activeElement instanceof win.HTMLElement && rootRef.current?.contains(activeElement)
+          ? activeElement
+          : null;
+      revealRestoreRef.current = {
+        focusElement,
+        scrollPositions: [],
+        scrollCaptured: false,
+      };
+    }
+
+    const detailsOnly = request.options.detailsOnly === true;
+    const opensDetails = workflowUi || detailsOnly;
+    const capturedStatus: Extract<CapturedCardRevealStatus, 'opened' | 'revealed' | 'details-only'> = detailsOnly
+      ? 'details-only'
+      : opensDetails
+        ? 'opened'
+        : 'revealed';
+
+    if (opensDetails) {
+      workspace.openCapturedDetails(target.itemId, detailsOnly);
+      setCapturedCardContext({ ...request, itemId: target.itemId, laneId: target.laneId });
+    } else {
+      setCapturedCardContext(null);
+    }
+
+    if (!detailsOnly) setActiveReveal({
+      blockId: target.blockId,
+      itemId: target.itemId,
+      laneId: target.laneId,
+      captureRequestId: request.id,
+      capturedStatus,
+    });
+    setPendingCapturedReveal(null);
+  }, [pendingCapturedReveal, boardData, view, workflowUi, workspace.openCapturedDetails]);
+
+  useEffect(() => {
+    if (!capturedCardContext || workspace.view !== 'details' || !workspace.isOpen ||
+        workspace.activeItemId !== capturedCardContext.itemId) return;
+    const details = rootRef.current?.querySelector<HTMLElement>('[data-workspace-detail-item]');
+    if (details?.dataset.workspaceDetailItem !== capturedCardContext.itemId) return;
+    const status = workspace.detailsOnly ? 'details-only' : 'opened';
+    view.completeCapturedCardReveal(capturedCardContext.id, { status });
+  }, [capturedCardContext, view, workspace.activeItemId, workspace.detailsOnly, workspace.isOpen, workspace.view]);
+
+  useEffect(() => {
+    if (!capturedCardContext) return;
+    const stillShowingCapturedDetails = workspace.isOpen && workspace.view === 'details' &&
+      workspace.activeItemId === capturedCardContext.itemId;
+    if (!stillShowingCapturedDetails) setCapturedCardContext(null);
+  }, [capturedCardContext, workspace.activeItemId, workspace.isOpen, workspace.view]);
+
+  const workspaceItems = useMemo(() => (workflowUi || workspace.detailsOnly) && boardData
     ? boardData.children.reduce<{ item: Item; laneTitle: string }[]>((items, lane) => {
       for (const item of lane.children) items.push({ item, laneTitle: lane.data.title });
       return items;
     }, [])
-    : [], [workflowUi, boardData]);
+    : [], [workflowUi, workspace.detailsOnly, boardData]);
 
   const getWorkspaceSource = useCallback(async (item: Item) => {
     const file = stateManager.file;
@@ -414,6 +542,22 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
     }
     setActiveReveal({ itemId, laneId: lane.id, fromWorkspace: true });
   }, [stateManager]);
+
+  const endCapturedContext = useCallback(() => {
+    setCapturedCardContext(null);
+  }, []);
+
+  const createAnotherFromSource = useCallback(async (itemId: string) => {
+    const context = capturedCardContextRef.current?.itemId === itemId
+      ? capturedCardContextRef.current
+      : null;
+    if (context?.options.createAnother) {
+      await context.options.createAnother();
+      return;
+    }
+
+    await view.plugin.runtime.captureFromCardSource(view.file, itemId);
+  }, [view]);
 
   useEffect(() => {
     if (!workflowUi) setActiveReveal((current) => current?.fromWorkspace ? null : current);
@@ -482,6 +626,10 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
           return;
         }
 
+        if (activeReveal.capturedStatus === 'opened') return;
+        if (activeReveal.captureRequestId !== undefined) {
+          view.completeCapturedCardReveal(activeReveal.captureRequestId, { status: 'timeout' });
+        }
         new Notice(t(activeReveal.fromWorkspace ? 'Card no longer available' : 'The linked card could not be shown.'));
         setActiveReveal((current) => current === activeReveal ? null : current);
         return;
@@ -507,9 +655,13 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
         block: 'center',
         inline: 'nearest',
       });
-      target.focus({ preventScroll: true });
+      if (activeReveal.capturedStatus !== 'opened') target.focus({ preventScroll: true });
       target.classList.add('kanban-w2-reveal-highlight');
       revealHighlightRef.current = target;
+
+      if (activeReveal.captureRequestId !== undefined && activeReveal.capturedStatus === 'revealed') {
+        view.completeCapturedCardReveal(activeReveal.captureRequestId, { status: 'revealed' });
+      }
 
       timeoutId = win.setTimeout(() => {
         setActiveReveal((current) => current === activeReveal ? null : current);
@@ -716,6 +868,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   ]);
 
   const compact = boardStyle !== 'classic' || workflowUi;
+  const showWorkspace = workflowUi || workspace.detailsOnly;
   const workspaceSessionOpen = workflowUi && workspace.isOpen && workspace.view !== 'details';
   const filterBar = boardView !== 'table' && <CardFilterBar compact={compact} />;
   const displayBar = boardView !== 'table' && (
@@ -780,7 +933,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
               {
                 'something-is-dragging': isAnythingDragging,
                 [`kanban-plugin--board-style-${boardStyle}`]: boardStyle !== 'classic',
-                'kanban-plugin--workflow-ui': workflowUi,
+                'kanban-plugin--workflow-ui': showWorkspace,
               },
               ...getCSSClass(boardData.data.frontmatter),
             ])}
@@ -895,7 +1048,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
                 )}
               </div>
             )}
-            {workflowUi ? (
+            {showWorkspace ? (
               <div className={classcat([
                 c('workspace-layout'),
                 {
@@ -914,6 +1067,14 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
                   items={workspaceItems}
                   getSource={getWorkspaceSource}
                   onReturnToCard={returnToWorkspaceCard}
+                  capturedContext={capturedCardContext ? {
+                    itemId: capturedCardContext.itemId,
+                    detailsOnly: capturedCardContext.options.detailsOnly === true,
+                    returnToNote: capturedCardContext.options.returnToNote,
+                    createAnother: capturedCardContext.options.createAnother,
+                  } : undefined}
+                  onEndCapturedContext={endCapturedContext}
+                  onCreateAnother={createAnotherFromSource}
                 />
               </div>
             ) : boardContent}

@@ -715,7 +715,7 @@ export const W2_SETTINGS_CATALOG: W2SettingDescriptor[] = [
     labelKey: 'Enhanced board interface',
     descKey: 'Show clearer cards, task dates, column navigation, card details and meeting discussion.',
     labelRu: 'Детали и обсуждение',
-    descRu: 'Добавляет детали карточек, повестку встречи, пояснения дат и переходы между колонками.',
+    descRu: 'Открывает детали карточек, повестку и навигацию по колонкам. На широком экране карточку из заметки можно открыть рядом с ней.',
     defaultValue: 'Выключено',
     boardFileNoteRu: 'Да — только если значение переопределено на доске',
   },

@@ -1,5 +1,6 @@
 import { EditorView } from '@codemirror/view';
 import { memo } from 'preact/compat';
+import { Notice } from 'obsidian';
 import {
   Dispatch,
   StateUpdater,
@@ -14,6 +15,12 @@ import { getEntityFromPath } from 'src/dnd/util/data';
 import { Path } from 'src/dnd/types';
 import { collectDoneSymbols, isDoneSymbol } from 'src/helpers/taskStatus';
 import { getTaskStatusDone } from 'src/parsers/helpers/inlineMetadata';
+import { t } from 'src/lang/helpers';
+import {
+  appendCardSource,
+  getCardSource,
+  removeCardSourceMetadata,
+} from 'src/helpers/cardSource';
 
 import { MarkdownEditor, allowNewLine } from '../Editor/MarkdownEditor';
 import {
@@ -168,7 +175,11 @@ export const ItemContent = memo(function ItemContent({
   useEffect(() => {
     if (editState === EditingState.complete) {
       if (titleRef.current !== null) {
-        boardModifiers.updateItem(path, stateManager.updateItemContent(item, titleRef.current));
+        const source = getCardSource(item.data.titleRaw);
+        const titleRaw = source
+          ? appendCardSource(titleRef.current, source)
+          : titleRef.current;
+        boardModifiers.updateItem(path, stateManager.updateItemContent(item, titleRaw));
       }
       titleRef.current = null;
     } else if (editState === EditingState.cancel) {
@@ -178,14 +189,23 @@ export const ItemContent = memo(function ItemContent({
 
   const path = useNestedEntityPath();
   const { onEditDate, onEditTime } = useDatePickers(item);
+  const onSubmit = useCallback(() => {
+    const source = getCardSource(item.data.titleRaw);
+    const draft = titleRef.current;
+    if (source && draft !== null && getCardSource(appendCardSource(draft, source)) !== source) {
+      new Notice(t('Check card Markdown to keep the source link.'));
+      return;
+    }
+    setEditState(EditingState.complete);
+  }, [item, setEditState]);
   const onEnter = useCallback(
     (cm: EditorView, mod: boolean, shift: boolean) => {
       if (!allowNewLine(stateManager, mod, shift)) {
-        setEditState(EditingState.complete);
+        onSubmit();
         return true;
       }
     },
-    [stateManager]
+    [onSubmit, stateManager]
   );
 
   const onWrapperClick = useCallback(
@@ -200,8 +220,6 @@ export const ItemContent = memo(function ItemContent({
     },
     [onEditDate, onEditTime]
   );
-
-  const onSubmit = useCallback(() => setEditState(EditingState.complete), []);
 
   const onEscape = useCallback(() => {
     setEditState(EditingState.cancel);
@@ -257,7 +275,7 @@ export const ItemContent = memo(function ItemContent({
           onEnter={onEnter}
           onEscape={onEscape}
           onSubmit={onSubmit}
-          value={item.data.titleRaw}
+          value={removeCardSourceMetadata(item.data.titleRaw)}
           onChange={(update) => {
             if (update.docChanged) {
               titleRef.current = update.state.doc.toString().trim();

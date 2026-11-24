@@ -3,6 +3,7 @@ import { Platform, TFile, TFolder, htmlToMarkdown, moment, parseLinktext, setIco
 import { StateManager } from 'src/StateManager';
 import { Path } from 'src/dnd/types';
 import { buildLinkToDailyNote } from 'src/helpers';
+import { appendCardTextBeforeSource } from 'src/helpers/cardSource';
 import { getTaskStatusDone, isTaskCheckCharDone } from 'src/parsers/helpers/inlineMetadata';
 
 import { BoardModifiers } from '../../helpers/boardModifiers';
@@ -118,7 +119,7 @@ export function constructMenuDatePickerOnChange({
     if (hasDate) {
       titleRaw = item.data.titleRaw.replace(dateRegEx, `$1${dateTrigger}${wrappedDate}`);
     } else {
-      titleRaw = `${item.data.titleRaw} ${dateTrigger}${wrappedDate}`;
+      titleRaw = appendCardTextBeforeSource(item.data.titleRaw, ` ${dateTrigger}${wrappedDate}`);
     }
 
     boardModifiers.updateItem(path, stateManager.updateItemContent(item, titleRaw));
@@ -266,7 +267,7 @@ export function constructMenuTimePickerOnChange({
     if (hasTime) {
       titleRaw = item.data.titleRaw.replace(timeRegEx, `$1${timeTrigger}{${time}}`);
     } else {
-      titleRaw = `${item.data.titleRaw} ${timeTrigger}{${time}}`;
+      titleRaw = appendCardTextBeforeSource(item.data.titleRaw, ` ${timeTrigger}{${time}}`);
     }
 
     boardModifiers.updateItem(path, stateManager.updateItemContent(item, titleRaw));

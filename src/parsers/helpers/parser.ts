@@ -36,13 +36,26 @@ export function indentNewLines(str: string) {
   return str.trim().replace(/(?:\r\n|\n)/g, useTab ? '\n\t' : '\n    ');
 }
 
+const captureBlockIdPattern = /^kc-[a-z0-9]{10}$/;
+const captureBlockSuffixPattern = /\r?\n[ \t]*\r?\n(?: {4}|\t)\^(kc-[a-z0-9]{10})[ \t]*$/;
+
+export function findCaptureBlockSuffix(raw: string): { start: number; blockId: string } | undefined {
+  const suffix = captureBlockSuffixPattern.exec(raw);
+  return suffix ? { start: suffix.index, blockId: suffix[1] } : undefined;
+}
+
+export function insertCardBlockId(markdown: string, blockId: string | undefined, newline: string, indent: string): string {
+  if (!blockId) return markdown;
+  if (captureBlockIdPattern.test(blockId)) return markdown + newline + newline + indent + '^' + blockId;
+  const firstEnd = markdown.indexOf(newline);
+  const end = firstEnd < 0 ? markdown.length : firstEnd;
+  return markdown.slice(0, end) + ' ^' + blockId + markdown.slice(end);
+}
+
 export function addBlockId(str: string, item: Item) {
   if (!item.data.blockId) return str;
-
-  const lines = str.split(/(?:\r\n|\n)/g);
-  lines[0] += ' ^' + item.data.blockId;
-
-  return lines.join('\n');
+  const indent = captureBlockIdPattern.test(item.data.blockId) && (app.vault as any).getConfig('useTab') ? '\t' : '    ';
+  return insertCardBlockId(str, item.data.blockId, '\n', indent);
 }
 
 export function removeBlockId(str: string) {

@@ -6,6 +6,7 @@ import { toString } from 'mdast-util-to-string';
 import type { Board, Item, Lane } from 'src/components/types';
 import { updateSettingsBlock } from 'src/helpers/settingsBlock';
 import { getNextOfType, getNodeContentBoundary } from './helpers/ast';
+import { findCaptureBlockSuffix, insertCardBlockId } from './helpers/parser';
 
 export type BoardChangeResult =
   | { ok: true; text: string; changed: boolean }
@@ -81,8 +82,11 @@ export function attachBoardSource(board: Board, root: Root, text: string, archiv
       const first = entry.children[0], last = entry.children[entry.children.length-1];
       const start = first.type === 'paragraph' ? getNodeContentBoundary(first as Parent)?.start : first.position.start.offset;
       const end = last.type === 'paragraph' ? getNodeContentBoundary(last as Parent)?.end : last.position.end.offset;
+      const contentStart = start ?? entry.position.end.offset;
+      const captureAnchor = findCaptureBlockSuffix(text.slice(contentStart, end ?? entry.position.end.offset));
+      const contentEnd = captureAnchor ? contentStart + captureAnchor.start : end ?? entry.position.end.offset;
       const card: CardSource = {id:items[i].id, start:entry.position.start.offset, end:entry.position.end.offset,
-        contentStart:start ?? entry.position.end.offset, contentEnd:end ?? entry.position.end.offset, value:cardValue(items[i])};
+        contentStart, contentEnd, value:cardValue(items[i])};
       cards.set(card.id,card); section.cards.push(card);
     });
     sections.push(section);
@@ -149,13 +153,13 @@ function textEdit(before: string, after: string, offset=0): Edit | null {
 function renderCard(source: Source, item: Item) {
   const old=source.cards.get(item.id);
   if(!old) {
-    const lines=item.data.titleRaw.trim().split(/\r?\n/);
-    if(item.data.blockId) lines[0]+=' ^'+item.data.blockId;
-    return `- [${item.data.checkChar}] ${lines.join(source.eol+'    ')}`;
+    const markdown = item.data.titleRaw.trim().replace(/\r?\n/g, source.eol + '    ');
+    return `- [${item.data.checkChar}] ${insertCardBlockId(markdown, item.data.blockId, source.eol, '    ')}`;
   }
   const raw=source.text.slice(old.start,old.end), value=cardValue(item);
   if(equal(old.value,value)) return raw;
   const edits: Edit[]=[];
+  const captureAnchor = findCaptureBlockSuffix(raw);
   if(old.value.check!==value.check) {
     const check=/^(?:[ \t]*)(?:[-+*]|\d+[.)])[ \t]+\[([^\]]?)\]/.exec(raw);
     if(!check) throw new Error('Unsupported task marker');
@@ -226,18 +230,26 @@ function renderCard(source: Source, item: Item) {
       }
       edits.push({start,end,text:inserted});
     }
-    if(old.value.block!==value.block && !blockEditHandled) {
+    if(old.value.block!==value.block && !blockEditHandled && !captureAnchor) {
       const lineEnd=raw.search(/\r?\n/), top=lineEnd<0?raw:raw.slice(0,lineEnd);
       const block=/[ \t]+\^[a-zA-Z0-9-]+[ \t]*$/.exec(top);
       const at=old.start+(block?.index ?? top.length);
       edits.push({start:at,end:old.start+top.length,text:value.block?' ^'+value.block:''});
     }
   }
-  if(old.value.block!==value.block && old.value.title===value.title) {
+  if(old.value.block!==value.block && old.value.title===value.title && !captureAnchor) {
     const lineEnd=raw.search(/\r?\n/), top=lineEnd<0?raw:raw.slice(0,lineEnd);
     const block=/[ \t]+\^[a-zA-Z0-9-]+[ \t]*$/.exec(top);
     const at=old.start+(block?.index ?? top.length);
     edits.push({start:at,end:old.start+top.length,text:value.block?' ^'+value.block:''});
+  }
+  if (captureAnchor && old.value.block !== value.block) {
+    const suffix = raw.slice(captureAnchor.start);
+    edits.push({
+      start: old.start + captureAnchor.start,
+      end: old.end,
+      text: value.block ? suffix.replace('^' + captureAnchor.blockId, '^' + value.block) : '',
+    });
   }
   return applyEdits(raw,edits.map(e=>({...e,start:e.start-old.start,end:e.end-old.start})));
 }

@@ -16,6 +16,7 @@ import {
   LaneTemplate,
 } from 'src/components/types';
 import { laneTitleWithMaxItems } from 'src/helpers';
+import { findCardSourceMarker, removeCardSourceMetadata } from 'src/helpers/cardSource';
 import { defaultSort } from 'src/helpers/util';
 import { t } from 'src/lang/helpers';
 import { visit } from 'unist-util-visit';
@@ -35,6 +36,7 @@ import {
   addBlockId,
   dedentNewLines,
   executeDeletion,
+  findCaptureBlockSuffix,
   indentNewLines,
   markRangeForDeletion,
   parseLaneTitle,
@@ -82,6 +84,18 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
   const itemBoundary: ContentBoundary = { start, end };
 
   let itemContent = getStringFromBoundary(md, itemBoundary);
+  const captureAnchor = findCaptureBlockSuffix(itemContent);
+  if (captureAnchor) itemContent = itemContent.slice(0, captureAnchor.start);
+  const cardSourceMarker = findCardSourceMarker(itemContent, true);
+  const isCardSourceNode = (node: any) => {
+    const start = node.position?.start?.offset;
+    const end = node.position?.end?.offset;
+    if (!cardSourceMarker || start === undefined || end === undefined) return false;
+
+    const markerStart = itemBoundary.start + cardSourceMarker.start;
+    const markerEnd = itemBoundary.start + cardSourceMarker.end;
+    return start >= markerStart && end <= markerEnd && end > start;
+  };
 
   // Handle empty task
   if (itemContent === '[' + (item.checked ? item.checkChar : ' ') + ']') {
@@ -95,6 +109,8 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
     item,
     ['text', 'wikilink', 'embedWikilink', 'image', 'inlineCode', 'code', 'hashtag'],
     (node: any, i, parent) => {
+      if (isCardSourceNode(node)) return;
+
       if (node.type === 'hashtag') {
         if (!parent.children.first()?.value?.startsWith('```')) {
           titleSearch += ' #' + node.value;
@@ -107,7 +123,7 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
 
   const itemData: ItemData = {
     titleRaw: removeBlockId(dedentNewLines(replaceBrs(itemContent))),
-    blockId: undefined,
+    blockId: captureAnchor?.blockId,
     title: '',
     titleSearch,
     titleSearchRaw: titleSearch,
@@ -130,13 +146,12 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
   let primaryBlockId: string | undefined;
   visit(
     item,
-    (node) => {
-      return node.type !== 'paragraph';
-    },
+    (node) => node.type !== 'paragraph' && !isCardSourceNode(node),
     (node, i, parent) => {
       const genericNode = node as ValueNode;
 
       if (genericNode.type === 'blockid') {
+        if (captureAnchor) return true;
         if (firstItemLine !== undefined && genericNode.position?.start.line === firstItemLine) {
           primaryBlockId = genericNode.value;
         }
@@ -212,7 +227,10 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
     }
   );
 
-  itemData.title = preprocessTitle(stateManager, dedentNewLines(executeDeletion(title)));
+  itemData.title = preprocessTitle(
+    stateManager,
+    removeCardSourceMetadata(dedentNewLines(executeDeletion(title)))
+  );
 
   const firstLineEnd = itemData.title.indexOf('\n');
   const workflowUi = stateManager.getSetting('board-workflow-ui') === true;

@@ -6,6 +6,7 @@ interface WorkspaceSession {
   isOpen: boolean;
   activeItemId: string | null;
   view: BoardWorkspaceView;
+  detailsOnly: boolean;
   topicItemId: string | null;
   agenda: BoardAgendaItem[];
   removedAgenda: Record<string, { entry: BoardAgendaItem; index: number }>;
@@ -29,6 +30,7 @@ function createSession(): WorkspaceSession {
     isOpen: false,
     activeItemId: null,
     view: 'details',
+    detailsOnly: false,
     topicItemId: null,
     agenda: [],
     removedAgenda: {},
@@ -115,7 +117,7 @@ export function useBoardWorkspace(boardPath: string, enabled: boolean): BoardWor
 
   useEffect(() => {
     if (enabled) return;
-    setSession((current) => current.isOpen ? { ...current, isOpen: false } : current);
+    setSession((current) => current.isOpen ? { ...current, isOpen: false, detailsOnly: false } : current);
   }, [enabled]);
 
   const open = useCallback((itemId: string, origin: HTMLElement) => {
@@ -129,11 +131,23 @@ export function useBoardWorkspace(boardPath: string, enabled: boolean): BoardWor
       isOpen: true,
       activeItemId: itemId,
       view: 'details',
+      detailsOnly: false,
+    }));
+  }, [enabled]);
+
+  const openCapturedDetails = useCallback((itemId: string, detailsOnly: boolean) => {
+    if (!enabled && !detailsOnly) return;
+    setSession((current) => ({
+      ...current,
+      isOpen: true,
+      activeItemId: itemId,
+      view: 'details',
+      detailsOnly,
     }));
   }, [enabled]);
 
   const close = useCallback((restoreFocus = true) => {
-    setSession((current) => ({ ...current, isOpen: false }));
+    setSession((current) => ({ ...current, isOpen: false, detailsOnly: false }));
 
     if (!restoreFocus) return;
 
@@ -158,6 +172,7 @@ export function useBoardWorkspace(boardPath: string, enabled: boolean): BoardWor
       ...current,
       isOpen: true,
       view: 'discussion',
+      detailsOnly: false,
       topicItemId: current.topicItemId || current.agenda[0]?.itemId || null,
     }));
   }, [enabled]);
@@ -168,16 +183,17 @@ export function useBoardWorkspace(boardPath: string, enabled: boolean): BoardWor
       ...current,
       isOpen: true,
       view: 'details',
+      detailsOnly: false,
       activeItemId: itemId || current.activeItemId,
     }));
   }, [enabled]);
 
   const showSummary = useCallback(() => {
-    setSession((current) => ({ ...current, view: 'summary' }));
+    setSession((current) => ({ ...current, view: 'summary', detailsOnly: false }));
   }, []);
 
   const backToDiscussion = useCallback(() => {
-    setSession((current) => ({ ...current, view: 'discussion' }));
+    setSession((current) => ({ ...current, view: 'discussion', detailsOnly: false }));
   }, []);
 
   const addToAgenda = useCallback((
@@ -320,6 +336,7 @@ export function useBoardWorkspace(boardPath: string, enabled: boolean): BoardWor
     close,
     openDiscussion,
     openDetails,
+    openCapturedDetails,
     showSummary,
     backToDiscussion,
     addToAgenda,
@@ -345,6 +362,7 @@ export function useBoardWorkspace(boardPath: string, enabled: boolean): BoardWor
     open,
     openDetails,
     openDiscussion,
+    openCapturedDetails,
     session,
     setAgendaStatus,
     setDecision,

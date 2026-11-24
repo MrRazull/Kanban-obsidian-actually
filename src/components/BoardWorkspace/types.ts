@@ -31,6 +31,8 @@ export interface BoardWorkspaceController {
   readonly boardPath: string;
   readonly enabled: boolean;
   readonly isOpen: boolean;
+  /** True only while note-origin details temporarily expose the workspace UI. */
+  readonly detailsOnly: boolean;
   readonly activeItemId: string | null;
   readonly view: BoardWorkspaceView;
   readonly topicItemId: string | null;
@@ -41,6 +43,7 @@ export interface BoardWorkspaceController {
   readonly hideDrafts: boolean;
   readonly isReordering: boolean;
   open(itemId: string, origin: HTMLElement): void;
+  openCapturedDetails(itemId: string, detailsOnly: boolean): void;
   close(restoreFocus?: boolean): void;
   openDiscussion(): void;
   openDetails(itemId?: string): void;
@@ -65,4 +68,12 @@ export interface BoardWorkspaceProps {
   getSource: BoardWorkspaceSourceReader;
   /** Parent reveals the exact parsed item, bypassing filters when needed. */
   onReturnToCard(itemId: string): void;
+  capturedContext?: {
+    itemId: string;
+    detailsOnly: boolean;
+    returnToNote?: () => void | Promise<void>;
+    createAnother?: () => void | Promise<void>;
+  };
+  onEndCapturedContext?(): void;
+  onCreateAnother?(itemId: string): void | Promise<void>;
 }

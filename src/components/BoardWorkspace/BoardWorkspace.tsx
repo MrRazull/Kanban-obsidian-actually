@@ -1,6 +1,9 @@
 import classcat from 'classcat';
+import { Notice, parseLinktext, resolveSubpath, TFile } from 'obsidian';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'preact/compat';
 
+import { getCardSource } from '../../helpers/cardSource';
+import { splitLinkTarget } from '../../helpers/linkTargets';
 import { collectCancelledSymbols, collectDoneSymbols, getCheckCharKind } from '../../helpers/taskStatus';
 import { t } from '../../lang/helpers';
 import { removeBlockId } from '../../parsers/helpers/parser';
@@ -39,6 +42,64 @@ interface SourceStateSession {
 }
 
 const text = (key: string) => t(key as never) || key;
+const SOURCE_EXCERPT_MAX_LINES = 14;
+const SOURCE_EXCERPT_MAX_CHARS = 900;
+
+function normalizeHeading(value: string): string {
+  return value.trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').toLocaleLowerCase();
+}
+
+function extractSourceExcerpt(markdown: string, target: NonNullable<ReturnType<typeof splitLinkTarget>>): string {
+  const lines = markdown.split(/\r?\n/);
+  let contentStart = 0;
+  if (lines[0]?.trim() === '---') {
+    const frontmatterEnd = lines.findIndex((line, index) => index > 0 && /^(---|\.\.\.)\s*$/.test(line.trim()));
+    if (frontmatterEnd >= 0) contentStart = frontmatterEnd + 1;
+  }
+
+  let start = -1;
+  let end = -1;
+  if (target.blockId) {
+    start = lines.findIndex((line) => line.includes(`^${target.blockId}`));
+    if (start >= 0) {
+      while (start > contentStart && lines[start - 1].trim() && !/^\s{0,3}#{1,6}\s/.test(lines[start - 1])) start--;
+      end = lines.findIndex((line, index) => index > start && (!line.trim() || /^\s{0,3}#{1,6}\s/.test(line)));
+    }
+  }
+
+  if (start < 0 && target.heading) {
+    const heading = normalizeHeading(target.heading.replace(/^#+\s*/, ''));
+    start = lines.findIndex((line) => {
+      const match = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+      return !!match && normalizeHeading(match[2]) === heading;
+    });
+    if (start >= 0) {
+      const level = /^\s{0,3}(#{1,6})/.exec(lines[start])?.[1].length || 1;
+      end = lines.findIndex((line, index) => {
+        if (index <= start) return false;
+        const match = /^\s{0,3}(#{1,6})\s/.exec(line);
+        return !!match && match[1].length <= level;
+      });
+    }
+  }
+
+  if (start < 0) {
+    start = contentStart;
+    end = Math.min(lines.length, start + SOURCE_EXCERPT_MAX_LINES);
+  } else if (end < 0) {
+    end = Math.min(lines.length, start + SOURCE_EXCERPT_MAX_LINES);
+  }
+
+  const excerptStart = start;
+  const excerptEnd = Math.min(end < 0 ? lines.length : end, excerptStart + SOURCE_EXCERPT_MAX_LINES);
+  let excerpt = lines.slice(excerptStart, excerptEnd).join('\n');
+  if (excerpt.length > SOURCE_EXCERPT_MAX_CHARS) {
+    excerpt = `${excerpt.slice(0, SOURCE_EXCERPT_MAX_CHARS - 1).trimEnd()}…`;
+  }
+  if (excerptStart > contentStart) excerpt = `…\n${excerpt}`;
+  if (excerptEnd < lines.length) excerpt = `${excerpt}\n…`;
+  return excerpt.trim();
+}
 
 function titleLine(item: Item): string {
   const title = removeBlockId(getCardTitleParts(item.data.title).title).trim();
@@ -96,7 +157,15 @@ function sourceLabels(): {
   };
 }
 
-export function BoardWorkspace({ workspace, items, getSource, onReturnToCard }: BoardWorkspaceProps) {
+export function BoardWorkspace({
+  workspace,
+  items,
+  getSource,
+  onReturnToCard,
+  capturedContext,
+  onEndCapturedContext,
+  onCreateAnother,
+}: BoardWorkspaceProps) {
   const { stateManager, view } = useContext(KanbanContext);
   const [sourceStateSession, setSourceStateSession] = useState<SourceStateSession>(() => ({
     boardPath: workspace.boardPath,
@@ -130,6 +199,13 @@ export function BoardWorkspace({ workspace, items, getSource, onReturnToCard }: 
   const activeEntry = workspace.activeItemId ? itemsById.get(workspace.activeItemId) : undefined;
   const activeItem = activeEntry?.item;
   const activeTitle = activeItem ? itemTextParts(activeItem) : null;
+  const activeCapturedContext = capturedContext?.itemId === activeItem?.id ? capturedContext : undefined;
+  const noteSourceLink = activeItem ? getCardSource(activeItem.data.titleRaw) : undefined;
+  const noteSourceTarget = noteSourceLink ? splitLinkTarget(noteSourceLink) : null;
+  const noteSourceFile = noteSourceTarget
+    ? view.app.metadataCache.getFirstLinkpathDest(noteSourceTarget.path, workspace.boardPath)
+    : null;
+  const noteSourceAvailable = noteSourceFile instanceof TFile && noteSourceFile.extension === 'md';
   const topicId = workspace.topicItemId || workspace.agenda[0]?.itemId || null;
   const topic = topicId ? workspace.agenda.find((entry) => entry.itemId === topicId) : undefined;
   const topicEntry = topic ? itemsById.get(topic.itemId) : undefined;
@@ -255,12 +331,43 @@ export function BoardWorkspace({ workspace, items, getSource, onReturnToCard }: 
     pane.ownerDocument.defaultView?.requestAnimationFrame(() => headingRef.current?.focus({ preventScroll: true }));
   }, [workspace.activeItemId, workspace.isOpen, workspace.view]);
 
-  if (!workspace.enabled || !workspace.isOpen) return null;
+  if ((!workspace.enabled && !workspace.detailsOnly) || !workspace.isOpen) return null;
 
   const returnToCard = (itemId: string | null, restoreOrigin = false) => {
     if (!itemId || !itemsById.has(itemId)) return;
     workspace.close(restoreOrigin);
     onReturnToCard(itemId);
+  };
+
+  const returnToBoard = () => {
+    if (activeCapturedContext || workspace.detailsOnly) {
+      const itemId = activeCapturedContext?.itemId || workspace.activeItemId;
+      workspace.close(false);
+      onEndCapturedContext?.();
+      if (itemId) onReturnToCard(itemId);
+      return;
+    }
+    workspace.close(true);
+  };
+
+  const returnToNote = async () => {
+    if (!activeCapturedContext?.returnToNote) return;
+    const callback = activeCapturedContext.returnToNote;
+    onEndCapturedContext?.();
+    try {
+      await callback();
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : text('Source unavailable'));
+    }
+  };
+
+  const createAnother = async () => {
+    if (!activeItem || !onCreateAnother) return;
+    try {
+      await onCreateAnother(activeItem.id);
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : text('Source unavailable'));
+    }
   };
 
   const addCurrentToAgenda = () => {
@@ -302,20 +409,23 @@ export function BoardWorkspace({ workspace, items, getSource, onReturnToCard }: 
       className="kanban-plugin__workspace-pane"
       data-testid="board-workspace-pane"
       data-workspace-mode={workspace.view}
+      data-capture-context={activeCapturedContext ? 'note' : undefined}
+      data-details-only={workspace.detailsOnly ? 'true' : undefined}
       aria-labelledby={headingId}
       data-view={workspace.view}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
         event.preventDefault();
         event.stopPropagation();
-        workspace.close(true);
+        if (activeCapturedContext || workspace.detailsOnly) returnToBoard();
+        else workspace.close(true);
       }}
     >
       <header className="kanban-plugin__workspace-header">
         <h2 id={headingId} ref={headingRef} tabIndex={-1} className="kanban-plugin__workspace-heading">
           {workspaceTitle}
         </h2>
-        <div className="kanban-plugin__workspace-tabs" role="group" aria-label={text('Board workspace')}>
+        {!workspace.detailsOnly && <div className="kanban-plugin__workspace-tabs" role="group" aria-label={text('Board workspace')}>
           <button
             type="button"
             aria-pressed={workspace.view === 'details'}
@@ -334,19 +444,19 @@ export function BoardWorkspace({ workspace, items, getSource, onReturnToCard }: 
           >
             {text('Discussion')} <span className="kanban-plugin__workspace-count">{workspace.agendaCount}</span>
           </button>
-        </div>
+        </div>}
       </header>
 
       {workspace.view === 'details' && (
         <div className="kanban-plugin__workspace-scroll">
           {activeItem && activeEntry && activeTitle ? (
-            <article className="kanban-plugin__workspace-details" aria-labelledby={cardTitleId}>
+            <article className="kanban-plugin__workspace-details" aria-labelledby={cardTitleId} data-workspace-detail-item={activeItem.id}>
               <div className="kanban-plugin__workspace-detail-topline">
                 <p className="kanban-plugin__workspace-eyebrow">
                   {activeEntry.laneTitle} · Tasks: {describeTaskStatus(getTaskStatusLabel(activeItem, topicTaskStatusSettings))}
                 </p>
-                <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="return-to-board" onClick={() => workspace.close(true)}>
-                  ← {text('Return to board')}
+                <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="return-to-board" onClick={returnToBoard}>
+                  ← {text(activeCapturedContext || workspace.detailsOnly ? 'Go to board' : 'Return to board')}
                 </button>
               </div>
 
@@ -392,8 +502,34 @@ export function BoardWorkspace({ workspace, items, getSource, onReturnToCard }: 
                 >
                   {detailItemIsInAgenda ? text('Remove from agenda') : text('Add to agenda')}
                 </button>
+                {activeCapturedContext?.returnToNote && (
+                  <button
+                    type="button"
+                    data-workspace-action="return-to-note"
+                    onClick={() => { void returnToNote(); }}
+                  >
+                    {text('Return to note')}
+                  </button>
+                )}
+                {(activeCapturedContext?.createAnother || noteSourceAvailable) && (
+                  <button
+                    type="button"
+                    data-workspace-action="create-another"
+                    onClick={() => { void createAnother(); }}
+                  >
+                    {text('Create another card from this note')}
+                  </button>
+                )}
               </div>
 
+              {noteSourceLink && (
+                <NoteSourceDisclosure
+                  itemId={activeItem.id}
+                  sourceItem={activeItem}
+                  boardPath={workspace.boardPath}
+                  sourceLink={noteSourceLink}
+                />
+              )}
               <SourceDisclosure
                 itemId={activeItem.id}
                 sourceItem={activeItem}
@@ -530,7 +666,7 @@ function SourceDisclosure({ itemId, sourceItem, sourceState, loadSource }: Sourc
         if (shouldOpen && sourceState?.result?.rawMarkdown == null && !sourceState?.loading) void loadSource(itemId);
       }}
     >
-      <summary>{text('Show Markdown')}</summary>
+      <summary>{text('Show card Markdown')}</summary>
       {sourceState?.loading && <p className="kanban-plugin__workspace-hint" role="status">{text('Loading source')}</p>}
       {sourceState?.failed && <p className="kanban-plugin__workspace-hint" role="status">{text('Source unavailable')}</p>}
       {sourceState?.result && (
@@ -550,6 +686,139 @@ function SourceDisclosure({ itemId, sourceItem, sourceState, loadSource }: Sourc
         </>
       )}
     </details>
+  );
+}
+
+interface NoteSourceDisclosureProps {
+  itemId: string;
+  sourceItem: Item;
+  boardPath: string;
+  sourceLink: string;
+}
+
+interface NoteExcerptState {
+  itemId: string;
+  loading: boolean;
+  excerpt?: string;
+  failed?: boolean;
+}
+
+function NoteSourceDisclosure({ itemId, sourceItem, boardPath, sourceLink }: NoteSourceDisclosureProps) {
+  const { view } = useContext(KanbanContext);
+  const [excerptOpen, setExcerptOpen] = useState(false);
+  const [excerptState, setExcerptState] = useState<NoteExcerptState | null>(null);
+  const requestSequence = useRef(0);
+  const target = useMemo(() => splitLinkTarget(sourceLink), [sourceLink]);
+  const currentExcerpt = excerptState?.itemId === itemId ? excerptState : null;
+  const sourceFile = target
+    ? view.app.metadataCache.getFirstLinkpathDest(target.path, boardPath)
+    : null;
+  const sourceFileIsMarkdown = sourceFile instanceof TFile && sourceFile.extension === 'md';
+
+  const loadExcerpt = useCallback(async () => {
+    const request = ++requestSequence.current;
+    setExcerptState({ itemId, loading: true });
+    try {
+      if (!target) throw new Error('Invalid note source');
+      const file = view.app.metadataCache.getFirstLinkpathDest(target.path, boardPath);
+      if (!(file instanceof TFile) || file.extension !== 'md') throw new Error('Source note is unavailable');
+      const markdown = await view.app.vault.cachedRead(file);
+      if (request !== requestSequence.current) return;
+      setExcerptState({ itemId, loading: false, excerpt: extractSourceExcerpt(markdown, target) });
+    } catch {
+      if (request === requestSequence.current) setExcerptState({ itemId, loading: false, failed: true });
+    }
+  }, [boardPath, itemId, target, view]);
+
+  useEffect(() => {
+    requestSequence.current += 1;
+    setExcerptOpen(false);
+    setExcerptState(null);
+  }, [itemId, sourceItem, sourceLink]);
+
+  useEffect(() => {
+    if (excerptOpen && !currentExcerpt) {
+      void loadExcerpt();
+    }
+  }, [currentExcerpt, excerptOpen, loadExcerpt]);
+
+  const openSourceNote = async () => {
+    if (!target || !(sourceFile instanceof TFile) || sourceFile.extension !== 'md' ||
+        view.app.vault.getAbstractFileByPath(sourceFile.path) !== sourceFile) {
+      new Notice(text('Source unavailable'));
+      return;
+    }
+
+    const fragment = target.blockId
+      ? `#^${target.blockId}`
+      : target.heading
+        ? `#${target.heading}`
+        : '';
+    let openSubpath = false;
+    if (fragment) {
+      const fileCache = view.app.metadataCache.getFileCache(sourceFile);
+      const parsed = parseLinktext(sourceFile.path + fragment);
+      openSubpath = !!fileCache && !!resolveSubpath(fileCache, parsed.subpath);
+      if (!openSubpath) new Notice(text('Source section was not found. Opening the note instead.'));
+    }
+
+    const { workspace } = view.app;
+    const eState = openSubpath ? { subpath: fragment } : undefined;
+    const existing = workspace.getLeavesOfType('markdown').find(leaf =>
+      leaf.getRoot() === view.leaf.getRoot() && leaf.getViewState().state?.file === sourceFile.path
+    );
+    try {
+      if (existing) {
+        await workspace.revealLeaf(existing);
+        workspace.setActiveLeaf(existing, { focus: true });
+        if (eState) existing.setEphemeralState(eState);
+      } else {
+        await workspace.getLeaf('tab').openFile(sourceFile, { active: true, eState });
+      }
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : text('Source unavailable'));
+    }
+  };
+
+  return (
+    <section
+      className="kanban-plugin__workspace-source kanban-plugin__workspace-note-source"
+      data-workspace-source="note"
+      data-workspace-item-id={itemId}
+    >
+      <div className="kanban-plugin__workspace-source-link">
+        <span>{text('Source')}</span>
+        <code className="kanban-plugin__workspace-source-path" dir="auto">{sourceLink}</code>
+      </div>
+      {!sourceFileIsMarkdown && (
+        <p className="kanban-plugin__workspace-hint" role="status">{text('Source unavailable')}</p>
+      )}
+      <div className="kanban-plugin__workspace-actions">
+        <button
+          type="button"
+          data-workspace-action="open-source-note"
+          disabled={!sourceFileIsMarkdown}
+          onClick={() => { void openSourceNote(); }}
+        >
+          {text('Open source')}
+        </button>
+      </div>
+      <details
+        className="kanban-plugin__workspace-note-fragment"
+        data-workspace-source="note-fragment"
+        open={excerptOpen}
+        onToggle={(event) => setExcerptOpen((event.currentTarget as HTMLDetailsElement).open)}
+      >
+        <summary>{text('Excerpt')}</summary>
+        {currentExcerpt?.loading && <p className="kanban-plugin__workspace-hint" role="status">{text('Loading source')}</p>}
+        {currentExcerpt?.failed && <p className="kanban-plugin__workspace-hint" role="status">{text('Source unavailable')}</p>}
+        {currentExcerpt?.excerpt && (
+          <pre dir="auto" aria-label={text('Source note excerpt')} data-workspace-source="note-excerpt">
+            {currentExcerpt.excerpt}
+          </pre>
+        )}
+      </details>
+    </section>
   );
 }
 

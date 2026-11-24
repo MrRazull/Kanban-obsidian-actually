@@ -1,10 +1,12 @@
 /** Explicit Kanban commands. All card writes go through StateManager.transact. */
-import { FuzzySuggestModal, MarkdownView, Modal, Notice, Setting, TFile, moment } from 'obsidian';
+import { FuzzySuggestModal, MarkdownView, Modal, Notice, Platform, Setting, TFile, type WorkspaceLeaf, moment } from 'obsidian';
 import type KanbanPlugin from '../main';
 import type { StateManager, BoardCommit } from '../StateManager';
 import type { Board,Item } from '../components/types';
+import { generateInstanceId } from '../components/helpers';
 import { hasFrontmatterKey } from '../helpers';
 import { appendAndLimitArchive, countArchiveTrim } from '../helpers/archiveLimit';
+import { appendCardSource, getCardSource, parseCardSourceLink } from '../helpers/cardSource';
 import { splitLinkTarget } from '../helpers/linkTargets';
 import { collectDoneSymbols, collectCancelledSymbols, getCheckCharKind, isDoneSymbol } from '../helpers/taskStatus';
 import { getDefaultW2Paths, normalizeVaultPath, resolveW2Path, W2_SETTING_KEYS } from '../settings/w2Settings';
@@ -19,8 +21,43 @@ import { BoardJournalService, projectBoardCards } from './boardJournal';
 import type { BoardJournalStorage, BoardJournalProjection, SnapshotDiff } from './boardJournal';
 import type { KanbanSettings } from '../Settings';
 import { applyBulkCardAction, type BulkCardAction } from '../helpers/bulkCards';
+import { KanbanView, kanbanViewType } from '../KanbanView';
+import {
+  createNoteCaptureContext, NoteCaptureModal, resolveNoteCaptureSource,
+  type CaptureOutcome, type CaptureTarget, type CaptureTargetOption, type NoteCaptureSourceContext,
+} from './noteCapture';
 
-interface CaptureTarget { path:string; lane:string; occurrence:number }
+interface CaptureReceipt {
+  boardPath: string;
+  blockId: string;
+  laneLabel: string;
+  title: string;
+}
+
+interface CardDraft {
+  text: string;
+  checkChar: string;
+}
+
+// Duplicate headings have no persistent ID. Compare their ordered card
+// content before writing so an intervening reorder never silently retargets.
+function laneSnapshot(board: Board, title: string): string[] {
+  const matches = board.children.filter(lane => lane.data.title === title);
+  if (matches.length < 2) return matches.map(() => '');
+  return matches.map(lane => JSON.stringify(lane.children.map(
+    card => [card.data.titleRaw, card.data.checkChar, card.data.blockId]
+  )));
+}
+
+function attachCaptureSource(title: string, link: string): string {
+  const text = appendCardSource(title, link);
+  const expected = parseCardSourceLink(link);
+  if (!expected || getCardSource(text) !== expected) {
+    throw new Error('Ссылка на источник не сохранилась. Проверьте Markdown карточки и повторите.');
+  }
+  return text;
+}
+
 function choose<T>(plugin:KanbanPlugin,values:T[],label:(value:T)=>string,placeholder:string):Promise<T|null> {
   return new Promise(resolve=>{
     let settled=false;
@@ -67,6 +104,8 @@ export class KanbanRuntime {
   private journals=new Map<string,BoardJournalService>();
   private journalSessions=new Set<string>();
   private disposed=false;
+  private readonly captureCompanions = new WeakMap<WorkspaceLeaf, WorkspaceLeaf>();
+  private captureDialogOpen = false;
   constructor(readonly plugin:KanbanPlugin) {
     this.journalStorage={
       readText:async path=>{const file=plugin.app.vault.getAbstractFileByPath(path);if(!file)return null;if(!(file instanceof TFile))throw new Error('Journal path is a folder');return plugin.app.vault.read(file);},
@@ -106,6 +145,26 @@ export class KanbanRuntime {
     const command=(id:string,name:string,callback:()=>Promise<unknown>)=>plugin.addCommand({id:'w2-'+id,name,callback:()=>{void callback().catch(error=>{console.error('[kanban]',error);new Notice(error instanceof Error?error.message:String(error));});}});
     command('check-board','Проверить текущую доску',()=>this.inspectActive());
     command('capture','Быстро добавить карточку',()=>this.captureDialog());
+    const { workspace } = plugin.app;
+    const startNoteCapture = (view: MarkdownView) => {
+      if (view.file) void this.captureNote(view.file, view).catch(error => new Notice(this.message(error)));
+    };
+    plugin.addCommand({
+      id: 'w2-capture-note',
+      name: 'Создать карточку из заметки',
+      checkCallback: checking => {
+        const view = workspace.getActiveViewOfType(MarkdownView);
+        if (!view?.file || hasFrontmatterKey(view.file)) return false;
+        if (!checking) startNoteCapture(view);
+        return true;
+      },
+    });
+    plugin.registerEvent(workspace.on('editor-menu', (menu, _editor, view) => {
+      if (!(view instanceof MarkdownView) || !view.file || hasFrontmatterKey(view.file)) return;
+      menu.addItem(item => item.setTitle('Создать карточку из заметки')
+        .setIcon('lucide-square-plus')
+        .onClick(() => startNoteCapture(view)));
+    }));
     command('card-template','Создать карточку по шаблону',()=>this.templateDialog());
     command('import-meeting','Создать карточки из раздела заметки',()=>this.importMeetingDialog());
     command('urgent-dashboard','Создать витрину «Что горит»',()=>this.dashboard());
@@ -247,39 +306,409 @@ export class KanbanRuntime {
     const files=this.boardFiles().sort((a,b)=>Number(b.path===last?.path)-Number(a.path===last?.path)||a.path.localeCompare(b.path));
     if(!files.length)throw new Error('В vault нет Kanban-досок.');
     const file=await choose(this.plugin,files,f=>f.path,'Выберите доску');if(!file)return null;
-    const {board}=await this.readBoard(file),occurrences=new Map<string,number>();
-    const lanes=board.children.map(lane=>{const occurrence=occurrences.get(lane.data.title)||0;occurrences.set(lane.data.title,occurrence+1);return {path:file.path,lane:lane.data.title,occurrence};});
+    const lanes = await this.captureTargets(file.path);
     lanes.sort((a,b)=>Number(b.lane===last?.lane&&b.occurrence===last?.occurrence)-Number(a.lane===last?.lane&&a.occurrence===last?.occurrence));
-    return choose(this.plugin,lanes,lane=>lane.lane+(lane.occurrence?' ('+(lane.occurrence+1)+')':''),'Выберите колонку');
+    return choose(this.plugin, lanes, lane => lane.label, 'Выберите колонку');
   }
-  private laneIndex(board:Board,target:CaptureTarget){let occurrence=0;const index=board.children.findIndex(lane=>lane.data.title===target.lane&&occurrence++===target.occurrence);
-    if(index<0)throw new Error('Колонка изменилась или удалена; выберите цель заново.');return index;}
+
+  private async captureTargets(path: string): Promise<CaptureTargetOption[]> {
+    const file = this.plugin.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) throw new Error('Доска не найдена.');
+    const { board, manager } = await this.readBoard(file);
+    const occurrences = new Map<string, number>();
+    const snapshots = new Map<string, string[]>();
+    const detailsEnabled = manager.getSetting('board-workflow-ui') === true;
+    return board.children.map(({ data: { title } }, index) => {
+      const occurrence = occurrences.get(title) ?? 0;
+      occurrences.set(title, occurrence + 1);
+      const snapshot = snapshots.get(title) ?? laneSnapshot(board, title);
+      snapshots.set(title, snapshot);
+      return {
+        path: file.path, lane: title, occurrence, laneSnapshot: snapshot, detailsEnabled,
+        label: snapshot.length > 1 ? `${title} · колонка ${index + 1}` : title,
+      };
+    });
+  }
+  private laneIndex(board: Board, target: CaptureTarget): number {
+    let occurrence = 0;
+    const index = board.children.findIndex(lane =>
+      lane.data.title === target.lane && occurrence++ === target.occurrence
+    );
+    if (index < 0 || (target.laneSnapshot &&
+        JSON.stringify(laneSnapshot(board, target.lane)) !== JSON.stringify(target.laneSnapshot))) {
+      throw new Error('Колонка изменилась или удалена. Выберите цель заново.');
+    }
+    return index;
+  }
+
+  private async appendCards(
+    target: CaptureTarget,
+    buildDrafts: (boardPath: string) => readonly CardDraft[],
+    label: string,
+    addressCards: boolean
+  ): Promise<{ boardPath: string; items: Item[] } | null> {
+    this.assertActive();
+    const file = this.plugin.app.vault.getAbstractFileByPath(target.path);
+    if (!(file instanceof TFile)) throw new Error('Доска не найдена.');
+    const manager = await this.plugin.getBoardManager(file);
+    this.assertActive();
+    let items: Item[] = [];
+    const saved = await manager.transact(board => {
+      const index = this.laneIndex(board, target);
+      const drafts = buildDrafts(file.path);
+      if (!drafts.length) return null;
+      items = drafts.map(draft => manager.getNewItem(draft.text, draft.checkChar));
+      if (addressCards) {
+        const used = new Set(board.data.archive.map(card => card.data.blockId));
+        for (const lane of board.children) {
+          for (const card of lane.children) used.add(card.data.blockId);
+        }
+        for (const item of items) {
+          let id: string;
+          do { id = 'kc-' + generateInstanceId(10).padEnd(10, '0'); } while (used.has(id));
+          used.add(id);
+          item.data.blockId = id;
+        }
+      }
+      const children = board.children.slice();
+      const lane = children[index];
+      children[index] = { ...lane, children: [...lane.children, ...items] };
+      return { ...board, children };
+    }, label);
+    return saved ? { boardPath: file.path, items } : null;
+  }
+
+  private async rememberCaptureTarget(target: CaptureTarget): Promise<void> {
+    if (this.disposed) return;
+    const { path, lane, occurrence } = target;
+    this.plugin.appState.lastCaptureTarget = { path, lane, occurrence };
+    try {
+      await this.plugin.saveSettings();
+    } catch (error) {
+      console.warn('[kanban] card saved, last capture target could not be persisted', error);
+      // A failed preference write is independent from the committed card.
+      if (!this.disposed) this.captureNotice('Карточка записана. Цель не сохранилась в настройках.', [
+        { label: 'Запомнить цель', run: () => this.plugin.saveSettings() },
+      ]);
+    }
+  }
+
   async capture(text:string,target:CaptureTarget):Promise<boolean> {
     this.assertActive();
-    if(!text.trim())return false;const file=this.plugin.app.vault.getAbstractFileByPath(target.path);if(!(file instanceof TFile))throw new Error('Доска не найдена.');
-    const manager=await this.plugin.getBoardManager(file);
-    const saved=await manager.transact(board=>{const index=this.laneIndex(board,target),lane=board.children[index],children=board.children.slice();
-      children[index]={...lane,children:[...lane.children,manager.getNewItem(text.trim(),' ')]};return {...board,children};},'Быстрый ввод карточки');
-    if(saved&&!this.disposed){this.plugin.appState.lastCaptureTarget={...target};await this.plugin.saveSettings();new Notice('Карточка добавлена.');}return saved;
+    if (!text.trim()) return false;
+    const saved = await this.appendCards(target, () => [{ text: text.trim(), checkChar: ' ' }],
+      'Быстрый ввод карточки', false);
+    if (!saved) return false;
+    if (!this.disposed) {
+      await this.rememberCaptureTarget({ ...target, path: saved.boardPath });
+      new Notice('Карточка добавлена.');
+    }
+    return true;
   }
   async captureDialog(){const data=await input(this.plugin,'Быстрый ввод карточки',[{key:'text',label:'Текст карточки',multiline:true}]);if(!data?.text.trim())return false;
     const target=await this.chooseTarget();return target?this.capture(data.text,target):false;}
+
+  private message(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  private captureNotice(message: string, actions: { label: string; run: () => Promise<unknown> }[]) {
+    const doc = this.plugin.app.workspace.activeLeaf?.view.containerEl.ownerDocument ?? document;
+    const content = doc.createDocumentFragment();
+    content.createSpan({ text: message });
+    const buttons = content.createDiv({ cls: 'kanban-note-capture-notice-actions' });
+    for (const action of actions) {
+      const button = buttons.createEl('button', { text: action.label, attr: { type: 'button' } });
+      button.addEventListener('click', async event => {
+        event.stopPropagation();
+        if (button.disabled || this.disposed) return;
+        button.disabled = true;
+        try {
+          await action.run();
+          notice.hide();
+        } catch (error) {
+          new Notice(this.message(error));
+          button.disabled = false;
+        }
+      });
+    }
+    const notice = new Notice(content, 15000);
+  }
+
+  private liveSource(context: NoteCaptureSourceContext): TFile {
+    const file = context.sourceFile;
+    if (this.plugin.app.vault.getAbstractFileByPath(file.path) !== file) throw new Error('Исходная заметка недоступна.');
+    return file;
+  }
+
+  private canWorkBeside(origin: WorkspaceLeaf | undefined, boardPath?: string): boolean {
+    if (!Platform.isDesktopApp || !origin || !origin.view.containerEl.isConnected) return false;
+    const companion = this.captureCompanions.get(origin);
+    const canReuse = companion?.view instanceof KanbanView && companion.view.containerEl.clientWidth > 0 &&
+      companion.getRoot() === origin.getRoot() && (!boardPath || companion.view.file?.path === boardPath);
+    return origin.view.containerEl.clientWidth > 0 &&
+      (canReuse || origin.view.containerEl.clientWidth >= 960);
+  }
+
+  async captureNote(
+    sourceFile: TFile,
+    markdownView?: MarkdownView,
+    initialTarget?: CaptureTarget,
+    canonicalSubpath?: string
+  ): Promise<void> {
+    this.assertActive();
+    if (this.captureDialogOpen) return;
+    this.captureDialogOpen = true;
+    const { app } = this.plugin;
+    const openingLeaf = app.workspace.activeLeaf;
+    const openingFile = app.workspace.getActiveFile();
+    try {
+      const context = await createNoteCaptureContext(app, {
+        sourceFile, markdownView, originLeaf: markdownView?.leaf, canonicalSubpath,
+      });
+      this.assertActive();
+      const last = initialTarget ?? (this.plugin.appState.lastCaptureTarget as CaptureTarget | undefined);
+      const boards = this.boardFiles()
+        .filter(file => file !== sourceFile)
+        .sort((a, b) => Number(b.path === last?.path) - Number(a.path === last?.path) || a.path.localeCompare(b.path))
+        .map(file => ({ path: file.path, label: file.path.replace(/\.md$/i, '') }));
+      if (!boards.length) throw new Error('Сначала создайте Kanban-доску.');
+      new NoteCaptureModal(app, {
+        context, boards, initialTarget: last,
+        loadTargets: path => this.captureTargets(path),
+        allowBeside: path => this.canWorkBeside(context.originLeaf, path),
+        onCancel: () => { this.captureDialogOpen = false; },
+        onSubmit: async ({ text, target, includeSource, outcome }) => {
+          const sourcePath = sourceFile.path;
+          const sourceRevision = { ...sourceFile.stat };
+          const link = includeSource ? await resolveNoteCaptureSource(app, context, target.path) : undefined;
+          const saved = await this.appendCards(target, boardPath => {
+            if (!link) return [{ text, checkChar: ' ' }];
+            if (app.vault.getAbstractFileByPath(sourceFile.path) !== sourceFile) {
+              throw new Error('Исходная заметка недоступна. Можно создать карточку без ссылки.');
+            }
+            const source = sourceFile;
+            const originStillMatches = source.path === sourcePath && source.stat.mtime === sourceRevision.mtime &&
+              source.stat.size === sourceRevision.size && boardPath === target.path;
+            const reference = originStillMatches ? link : app.fileManager.generateMarkdownLink(source, boardPath);
+            return [{ text: attachCaptureSource(text, reference), checkChar: ' ' }];
+          }, 'Карточка из заметки', true);
+          if (!saved) throw new Error('Карточку не удалось записать. Повторите сохранение.');
+          const receipt: CaptureReceipt = {
+            boardPath: saved.boardPath,
+            blockId: saved.items[0].data.blockId!,
+            laneLabel: target.lane,
+            title: text.split('\n', 1)[0],
+          };
+          return { afterClose: () => {
+            this.captureDialogOpen = false;
+            void this.rememberCaptureTarget({ ...target, path: receipt.boardPath });
+            void this.finishNoteCapture(receipt, context, openingLeaf, openingFile, outcome);
+          }};
+        },
+      }).open();
+    } catch (error) {
+      this.captureDialogOpen = false;
+      throw error;
+    }
+  }
+
+  async captureFromCardSource(boardFile: TFile, itemId: string): Promise<void> {
+    this.assertActive();
+    const board = this.plugin.getStateManager(boardFile)?.state;
+    const lane = board?.children.find(value => value.children.some(card => card.id === itemId));
+    const origin = lane?.children.find(card => card.id === itemId);
+    const link = splitLinkTarget(origin && getCardSource(origin.data.titleRaw));
+    const { metadataCache, workspace } = this.plugin.app;
+    const sourceFile = link && metadataCache.getFirstLinkpathDest(link.path, boardFile.path);
+    if (!sourceFile || sourceFile.extension !== 'md' || !lane || !board || !link) {
+      throw new Error('Исходная заметка недоступна.');
+    }
+    const sourceView = workspace.getLeavesOfType('markdown').find(leaf =>
+      leaf.view instanceof MarkdownView && leaf.view.file === sourceFile
+    )?.view;
+    const occurrence = board.children.slice(0, board.children.indexOf(lane))
+      .filter(value => value.data.title === lane.data.title).length;
+    await this.captureNote(sourceFile, sourceView instanceof MarkdownView ? sourceView : undefined, {
+      path: boardFile.path, lane: lane.data.title, occurrence,
+    }, link.blockId ? '#^' + link.blockId : link.heading ? '#' + link.heading : undefined);
+  }
+
+  private async finishNoteCapture(
+    receipt: CaptureReceipt, context: NoteCaptureSourceContext,
+    openingLeaf: WorkspaceLeaf | null, openingFile: TFile | null, outcome: CaptureOutcome
+  ): Promise<void> {
+    if (this.disposed) return;
+    const { workspace } = this.plugin.app;
+    const stillAtOrigin = workspace.activeLeaf === openingLeaf && workspace.getActiveFile() === openingFile;
+    const beside = outcome === 'beside' || !!(context.originLeaf &&
+      this.captureCompanions.get(context.originLeaf) === openingLeaf);
+    if (outcome === 'stay' || !stillAtOrigin) {
+      if (stillAtOrigin && workspace.activeLeaf === context.originLeaf) context.restoreOrigin();
+      this.offerCapturedCard(receipt, context, beside);
+      return;
+    }
+    try {
+      await this.openCapturedCard(receipt, context, beside);
+    } catch (error) {
+      if (!this.disposed) this.offerCapturedCard(receipt, context, beside, this.message(error));
+    }
+  }
+
+  private offerCapturedCard(
+    receipt: CaptureReceipt, context: NoteCaptureSourceContext, beside: boolean, reason?: string
+  ) {
+    const file = this.plugin.app.vault.getAbstractFileByPath(receipt.boardPath);
+    const details = file instanceof TFile &&
+      this.plugin.getStateManager(file)?.getSetting('board-workflow-ui') === true;
+    this.captureNotice(
+      reason ? `Карточка записана. ${reason}` : `Карточка добавлена в «${receipt.laneLabel}».`,
+      [{
+        label: details ? 'Открыть детали' : 'Показать на доске',
+        run: () => this.openCapturedCard(receipt, context, beside),
+      }]
+    );
+  }
+
+  private async returnToCaptureNote(context: NoteCaptureSourceContext): Promise<void> {
+    const { workspace } = this.plugin.app;
+    const source = this.liveSource(context);
+    const leaf = context.originLeaf;
+    if (leaf?.view instanceof MarkdownView && leaf.view.file === source && leaf.view.containerEl.isConnected) {
+      workspace.setActiveLeaf(leaf, { focus: true });
+      context.restoreOrigin();
+      return;
+    }
+    const link = await resolveNoteCaptureSource(this.plugin.app, context, source.path);
+    const subpath = splitLinkTarget(parseCardSourceLink(link));
+    const fragment = subpath?.blockId ? '#^' + subpath.blockId : subpath?.heading ? '#' + subpath.heading : '';
+    await workspace.getLeaf('tab').openFile(source, {
+      active: true, eState: fragment ? { subpath: fragment } : undefined,
+    });
+  }
+
+  private async openCapturedCard(
+    receipt: CaptureReceipt, context?: NoteCaptureSourceContext, beside = false
+  ): Promise<void> {
+    this.assertActive();
+    const { workspace, vault } = this.plugin.app;
+    const file = vault.getAbstractFileByPath(receipt.boardPath);
+    if (!(file instanceof TFile)) throw new Error('Доска не найдена.');
+    const origin = context?.originLeaf;
+    const detailsOnly = !!(beside && this.plugin.getStateManager(file)?.getSetting('board-workflow-ui') === true &&
+      origin && this.canWorkBeside(origin, receipt.boardPath) && origin.view instanceof MarkdownView &&
+      origin.view.file === context?.sourceFile);
+    const existing = workspace.getLeavesOfType(kanbanViewType);
+    const companion = origin && this.captureCompanions.get(origin);
+    const active = workspace.activeLeaf;
+    const matchesBoard = (value: WorkspaceLeaf) => value.getViewState().state?.file === file.path;
+    const sameWindow = existing.filter(value => value.getRoot() === active?.getRoot() && matchesBoard(value));
+    let leaf = detailsOnly
+      ? existing.find(value => value === companion && matchesBoard(value))
+      : sameWindow.find(value => value === active) ?? sameWindow[0];
+    const wasOpen = !!leaf;
+    leaf ??= detailsOnly ? workspace.createLeafBySplit(origin!, 'vertical') : workspace.getLeaf('tab');
+    try {
+      if (!wasOpen) await leaf.setViewState({ type: kanbanViewType, state: { file: file.path }, active: true });
+      await workspace.revealLeaf(leaf);
+      const view = leaf.view;
+      if (!(view instanceof KanbanView) || view.file !== file) throw new Error('Не удалось открыть доску.');
+      workspace.setActiveLeaf(leaf, { focus: true });
+      const result = await view.revealCapturedCard(receipt.blockId, {
+        detailsOnly,
+        returnToNote: context ? () => this.returnToCaptureNote(context) : undefined,
+      });
+      if (result.status === 'missing') throw new Error('Карточка больше не найдена на доске.');
+      if (result.status === 'archived') throw new Error('Карточка перемещена в архив.');
+      if (result.status !== 'opened' && result.status !== 'revealed' && result.status !== 'details-only') {
+        throw new Error('Не удалось показать карточку. Повторите открытие.');
+      }
+      if (detailsOnly && origin) this.captureCompanions.set(origin, leaf);
+    } catch (error) {
+      if (!wasOpen && leaf.view instanceof KanbanView && leaf.view.file === file) leaf.detach();
+      throw error;
+    }
+  }
+
   async templateDialog(){const file=this.plugin.app.workspace.getActiveFile(),sm=file&&this.plugin.getStateManager(file);
     const templates=normalizeCardTemplates(sm?.getSetting('kanban-card-templates')??this.plugin.settings['kanban-card-templates']);
     const template=await choose(this.plugin,templates,t=>t.name,'Шаблон карточки');if(!template)return false;
     const data=await input(this.plugin,template.name,[{key:'title',label:'Заголовок'}]);if(!data?.title.trim())return false;
     const text=renderCardTemplate(template,{title:data.title.trim(),date:moment().format('YYYY-MM-DD'),source:file?`[[${file.path.replace(/\.md$/i,'')}]]`:''});
     const target=await this.chooseTarget();return target?this.capture(text,target):false;}
-  async importMeeting(source:TFile,sectionId:number,target:CaptureTarget):Promise<boolean> {
-    const markdown=await this.plugin.app.vault.read(source),section=meetingSections(markdown).find(s=>s.id===sectionId);if(!section)throw new Error('Раздел заметки не найден.');
-    const imports=meetingCards(markdown,section,source.path);if(!imports.length)return false;
-    const file=this.plugin.app.vault.getAbstractFileByPath(target.path);if(!(file instanceof TFile))throw new Error('Доска не найдена.');
-    const manager=await this.plugin.getBoardManager(file);return manager.transact(board=>{const index=this.laneIndex(board,target),children=board.children.slice(),lane=children[index];
-      children[index]={...lane,children:[...lane.children,...imports.map(task=>manager.getNewItem(task.text,task.checkChar))]};return {...board,children};},'Карточки из встречи');
+  async importMeeting(source: TFile, sectionId: number, target: CaptureTarget): Promise<boolean> {
+    return (await this.importMeetingReceipts(source, sectionId, target)).length > 0;
   }
-  async importMeetingDialog(){const source=this.plugin.app.workspace.getActiveFile();if(!source||hasFrontmatterKey(source))throw new Error('Откройте заметку встречи.');
-    const text=await this.plugin.app.vault.read(source),section=await choose(this.plugin,meetingSections(text),s=>s.title,'Раздел с чекбоксами');if(!section)return false;
-    const target=await this.chooseTarget();if(!target)return false;const changed=await this.importMeeting(source,section.id,target);new Notice(changed?'Карточки добавлены одной транзакцией.':'В разделе нет чекбоксов.');return changed;}
+
+  private async importMeetingReceipts(
+    source: TFile, sectionId: number, target: CaptureTarget, preview?: string
+  ): Promise<CaptureReceipt[]> {
+    this.assertActive();
+    const { vault, fileManager, metadataCache } = this.plugin.app;
+    const revision = { ...source.stat };
+    const markdown = await vault.read(source);
+    if (preview !== undefined && preview !== markdown) {
+      throw new Error('Заметка изменилась. Выберите раздел для импорта заново.');
+    }
+    const section = meetingSections(markdown).find(candidate => candidate.id === sectionId);
+    if (!section) throw new Error('Раздел заметки не найден.');
+
+    const saved = await this.appendCards(target, boardPath => {
+      if (vault.getAbstractFileByPath(source.path) !== source ||
+          source.stat.mtime !== revision.mtime || source.stat.size !== revision.size) {
+        throw new Error('Заметка изменилась. Выберите раздел для импорта заново.');
+      }
+      const cache = metadataCache.getFileCache(source);
+      return meetingCards(markdown, section, source.path, (title, anchor) => {
+        const heading = cache?.headings?.filter(value => value.heading === anchor.heading);
+        const subpath = anchor.blockId && cache?.blocks?.[anchor.blockId]
+          ? '#^' + anchor.blockId
+          : heading?.length === 1 ? '#' + heading[0].heading : '';
+        return attachCaptureSource(title, fileManager.generateMarkdownLink(source, boardPath, subpath));
+      });
+    }, 'Карточки из раздела заметки', true);
+    return saved?.items.map(item => ({
+      boardPath: saved.boardPath,
+      blockId: item.data.blockId!,
+      laneLabel: target.lane,
+      title: item.data.titleRaw.split('\n', 1)[0],
+    })) ?? [];
+  }
+
+  async importMeetingDialog(): Promise<boolean> {
+    const { app } = this.plugin;
+    const source = app.workspace.getActiveFile();
+    if (!source || hasFrontmatterKey(source)) throw new Error('Откройте заметку встречи.');
+    const sourceView = app.workspace.getActiveViewOfType(MarkdownView);
+    const context = await createNoteCaptureContext(app, {
+      sourceFile: source, markdownView: sourceView ?? undefined,
+    });
+    const text = await app.vault.read(source);
+    const section = await choose(this.plugin, meetingSections(text), value => value.title, 'Раздел с чекбоксами');
+    if (!section) return false;
+    const cards = meetingCards(text, section, source.path, title => title);
+    if (!cards.length) {
+      new Notice('В разделе нет чекбоксов.');
+      return false;
+    }
+    const target = await this.chooseTarget();
+    if (!target) return false;
+    const names = cards.slice(0, 12).map(card => '• ' + card.text.split('\n', 1)[0]).join('\n');
+    const preview = cards.length > 12 ? `${names}\n… ещё ${cards.length - 12}` : names;
+    if (!await confirm(this.plugin, `Карточки из раздела · ${cards.length}`, preview)) return false;
+    const receipts = await this.importMeetingReceipts(source, section.id, target, text);
+    if (!receipts.length) return false;
+    this.captureNotice(`Добавлено карточек: ${receipts.length}`, [{
+      label: 'Открыть добавленные',
+      run: async () => {
+        const indexed = receipts.map((receipt, index) => ({ receipt, index }));
+        const selected = await choose(this.plugin, indexed,
+          value => `${value.index + 1}. ${value.receipt.title}`, 'Выберите добавленную карточку');
+        if (selected) await this.openCapturedCard(selected.receipt, context);
+      },
+    }]);
+    return true;
+  }
   async archiveAged(file:TFile,expected:Array<{id:string;text:string}>,days:number):Promise<boolean>{
     const manager=await this.plugin.getBoardManager(file),done=collectDoneSymbols(this.taskSettings());
     if(manager.getSetting('archive-done-auto')!==true)throw new Error('Включите команду архивации по возрасту в настройках.');

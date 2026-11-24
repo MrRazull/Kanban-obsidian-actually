@@ -34,6 +34,37 @@ import { frontmatterKey } from './parsers/common';
 export const kanbanViewType = 'kanban';
 export const kanbanIcon = 'lucide-trello';
 
+export type CapturedCardRevealStatus =
+  | 'opened'
+  | 'revealed'
+  | 'details-only'
+  | 'archived'
+  | 'missing'
+  | 'superseded'
+  | 'timeout';
+
+export interface CapturedCardRevealResult {
+  status: CapturedCardRevealStatus;
+}
+
+export interface CapturedCardRevealOptions {
+  detailsOnly?: boolean;
+  returnToNote?: () => void | Promise<void>;
+  createAnother?: () => void | Promise<void>;
+}
+
+export interface CapturedCardRevealRequest {
+  id: number;
+  blockId: string;
+  options: CapturedCardRevealOptions;
+}
+
+interface PendingCapturedCardReveal extends CapturedCardRevealRequest {
+  resolve: (result: CapturedCardRevealResult) => void;
+  timeoutId: number;
+  consumed: boolean;
+}
+
 export class KanbanView extends TextFileView implements HoverParent {
   plugin: KanbanPlugin;
   hoverPopover: HoverPopover | null;
@@ -52,6 +83,8 @@ export class KanbanView extends TextFileView implements HoverParent {
    */
   private _cardFilter: CardFilterState | null = null;
   private pendingBlockReveal: string | null = null;
+  private pendingCapturedCardReveal: PendingCapturedCardReveal | null = null;
+  private capturedCardRevealSequence = 0;
 
   get isPrimary(): boolean {
     return this.plugin.getStateManager(this.file)?.getAView() === this;
@@ -248,6 +281,7 @@ export class KanbanView extends TextFileView implements HoverParent {
   }
 
   onunload(): void {
+    this.finishCapturedCardReveal('superseded');
     super.onunload();
 
     this.previewQueue.clear();
@@ -322,6 +356,8 @@ export class KanbanView extends TextFileView implements HoverParent {
     if (!sameFile) {
       this._cardFilter = null;
       this.pendingBlockReveal = null;
+      this.finishCapturedCardReveal('superseded');
+      this.emitter.emit('clear-card-reveals');
     }
     await super.setState(state, result);
   }
@@ -331,6 +367,11 @@ export class KanbanView extends TextFileView implements HoverParent {
 
     const blockId = parseBlockSubpath((state as { subpath?: unknown } | null)?.subpath);
     if (blockId) this.revealCardBlock(blockId);
+    else {
+      this.pendingBlockReveal = null;
+      this.finishCapturedCardReveal('superseded');
+      this.emitter.emit('clear-card-reveals');
+    }
   }
 
   /** Transient entry point for native `[[board#^blockId]]` navigation. */
@@ -338,9 +379,69 @@ export class KanbanView extends TextFileView implements HoverParent {
     const normalized = blockId.startsWith('#^') ? parseBlockSubpath(blockId) : blockId.trim();
     if (!normalized) return false;
 
+    this.finishCapturedCardReveal('superseded');
     this.pendingBlockReveal = normalized;
     this.emitter.emit('reveal-card-block', normalized);
     return true;
+  }
+
+  /** Opens a captured card and waits for the board view to reveal or open it. */
+  revealCapturedCard(
+    blockId: string,
+    options: CapturedCardRevealOptions = {}
+  ): Promise<CapturedCardRevealResult> {
+    const normalized = blockId.startsWith('#^') ? parseBlockSubpath(blockId) : blockId.trim();
+    this.finishCapturedCardReveal('superseded');
+    this.pendingBlockReveal = null;
+    if (!normalized) {
+      this.emitter.emit('reveal-captured-card');
+      return Promise.resolve({ status: 'missing' });
+    }
+
+    return new Promise((resolve) => {
+      const id = ++this.capturedCardRevealSequence;
+      const timeoutId = this.getWindow().setTimeout(() => {
+        this.completeCapturedCardReveal(id, { status: 'timeout' });
+      }, 12000);
+      this.pendingCapturedCardReveal = {
+        id,
+        blockId: normalized,
+        options: { ...options },
+        resolve,
+        timeoutId,
+        consumed: false,
+      };
+      this.emitter.emit('reveal-captured-card');
+    });
+  }
+
+  /** Returns one outstanding capture request to the mounted board component. */
+  consumePendingCapturedCardReveal(): CapturedCardRevealRequest | null {
+    const request = this.pendingCapturedCardReveal;
+    if (!request || request.consumed) return null;
+    request.consumed = true;
+    return { id: request.id, blockId: request.blockId, options: request.options };
+  }
+
+  isCapturedCardRevealPending(id: number): boolean {
+    return this.pendingCapturedCardReveal?.id === id;
+  }
+
+  /** Resolves a request only if it is still the current navigation context. */
+  completeCapturedCardReveal(id: number, result: CapturedCardRevealResult): boolean {
+    const request = this.pendingCapturedCardReveal;
+    if (!request || request.id !== id) return false;
+
+    this.pendingCapturedCardReveal = null;
+    this.getWindow().clearTimeout(request.timeoutId);
+    request.resolve(result);
+    this.emitter.emit('captured-card-reveal-complete', id, result);
+    return true;
+  }
+
+  private finishCapturedCardReveal(status: CapturedCardRevealStatus): void {
+    const request = this.pendingCapturedCardReveal;
+    if (request) this.completeCapturedCardReveal(request.id, { status });
   }
 
   /** Keeps a native reveal request until the board component is ready to consume it. */

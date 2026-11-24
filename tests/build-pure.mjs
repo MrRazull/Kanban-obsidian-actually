@@ -22,6 +22,7 @@ const entries = {
   boardLookup: 'src/helpers/boardLookup.ts',
   noteCreationFlow: 'src/helpers/noteCreationFlow.ts',
   archiveLimit: 'src/helpers/archiveLimit.ts',
+  cardSource: 'src/helpers/cardSource.ts',
   cardLinks: 'src/helpers/cardLinks.ts',
   noteBlocks: 'src/helpers/noteBlocks.ts',
   entityClone: 'src/helpers/entityClone.ts',

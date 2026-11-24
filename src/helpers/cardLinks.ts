@@ -6,6 +6,8 @@
  * новых свойств заметки.
  */
 
+import { removeCardSourceMetadata } from './cardSource';
+
 export interface ParsedCardLink {
   target: string;
   subpath?: string;
@@ -17,6 +19,8 @@ const WIKILINK_RE = /\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g;
 /** Первая внутренняя ссылка карточки (без embed). */
 export function findFirstInternalLink(titleRaw: string): ParsedCardLink | null {
   if (!titleRaw) return null;
+
+  titleRaw = removeCardSourceMetadata(titleRaw);
 
   WIKILINK_RE.lastIndex = 0;
 
@@ -57,6 +61,8 @@ export function cardHasLink(titleRaw: string, target: string): boolean {
   const wanted = normalizeLinkForCompare(target);
 
   if (!wanted) return false;
+
+  titleRaw = removeCardSourceMetadata(titleRaw || '');
 
   let match: RegExpExecArray | null;
 

@@ -30,6 +30,18 @@ test('F1: finds first internal link, ignoring embeds', () => {
   assert.equal(findFirstInternalLink('без ссылки'), null);
 });
 
+test('F1: source provenance is not treated as a regular card link', () => {
+  const title = 'Task\n[kanban-source:: [[Notes/Origin#^task-1]]]\n[[Notes/Related]]';
+
+  assert.deepEqual(findFirstInternalLink(title), {
+    target: 'Notes/Related',
+    subpath: undefined,
+    raw: '[[Notes/Related]]',
+  });
+  assert.equal(cardHasLink(title, 'Notes/Origin'), false);
+  assert.equal(cardHasLink(title, 'Notes/Related'), true);
+});
+
 test('F1: appends link to the first line only and is idempotent', () => {
   const title = 'Задача\nвторая строка';
 

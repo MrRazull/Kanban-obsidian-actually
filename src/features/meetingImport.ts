@@ -16,8 +16,16 @@ export function meetingSections(text:string):MeetingSection[] {
     end:headings.slice(index+1).find(next=>(next as any).depth<=(node as any).depth)?.position.start.offset??text.length,
   }))];
 }
-export function meetingCards(text:string,section:MeetingSection,sourcePath:string):Array<{text:string;checkChar:string}> {
+export function meetingCards(
+  text: string,
+  section: MeetingSection,
+  sourcePath: string,
+  addSource?: (title: string, anchor: { blockId?: string; heading?: string }) => string
+): Array<{text:string;checkChar:string}> {
   const ast=parse(text),cards:Array<{text:string;checkChar:string}>=[];
+  const uniqueHeading = section.heading && ast.children.filter(
+    node => node.type === 'heading' && toString(node) === section.heading
+  ).length === 1 ? section.heading : undefined;
   for(const list of ast.children) {
     if(list.type!=='list'||list.position.start.offset<section.start||list.position.start.offset>=section.end) continue;
     for(const entry of list.children) {
@@ -27,9 +35,13 @@ export function meetingCards(text:string,section:MeetingSection,sourcePath:strin
       const start=first.type==='paragraph'?getNodeContentBoundary(first)?.start:first.position.start.offset;
       const end=last.type==='paragraph'?getNodeContentBoundary(last)?.end:last.position.end.offset;
       const content=removeBlockId(dedentNewLines(replaceBrs(text.slice(start,end))));
-      const block=/\s+\^([a-zA-Z0-9-]+)(?:\r?\n|$)/.exec(text.slice(start,end))?.[1];
-      const target=block?`[[${sourcePath.replace(/\.md$/i,'')}#^${block}]]`:buildHeadingLink(sourcePath.replace(/\.md$/i,''),section.heading);
-      const linked=appendLinkToCardTitle(content,target)??content;
+      if (!content.trim()) continue;
+      const block = /^[^\r\n]*[ \t]+\^([a-zA-Z0-9-]+)[ \t]*(?:\r?\n|$)/.exec(text.slice(start,end))?.[1];
+      const path = sourcePath.replace(/\.md$/i, '');
+      const legacyLink = block ? `[[${path}#^${block}]]` : buildHeadingLink(path, section.heading);
+      const linked = addSource
+        ? addSource(content, { blockId: block, heading: uniqueHeading })
+        : appendLinkToCardTitle(content, legacyLink) ?? content;
       if(linked.trim()) cards.push({text:linked,checkChar:task.checkChar||' '});
     }
   }
