@@ -54,6 +54,30 @@ test('F1: appends link to the first line only and is idempotent', () => {
   assert.equal(appendLinkToCardTitle(title, ''), null);
 });
 
+test('F1: inserts outside code, embeds, and comments while preserving original spacing', () => {
+  const title = 'Task\t  `#code 🛫` ![[Embed#fake 🛫]] %% #comment %%\t #real  ';
+  const inserted = 'Task\t  `#code 🛫` ![[Embed#fake 🛫]] %% #comment %% [[New note]]\t #real  ';
+
+  const result = appendLinkToCardTitle(title, '[[New note]]');
+
+  assert.equal(result, inserted);
+  assert.equal(result.replace(' [[New note]]', ''), title);
+});
+
+test('F1: code markers do not become task metadata and an open comment remains untouched', () => {
+  const codeOnly = 'Task `#inside 🛫`\t  ';
+  const openComment = 'Task %% #inside';
+
+  assert.equal(
+    appendLinkToCardTitle(codeOnly, '[[New note]]'),
+    'Task `#inside 🛫` [[New note]]\t  '
+  );
+  assert.equal(
+    appendLinkToCardTitle(openComment, '[[New note]]'),
+    'Task [[New note]] %% #inside'
+  );
+});
+
 test('F1: same note with different section is still one link', () => {
   assert.equal(cardHasLink('Задача [[Заметка#A]]', 'Заметка'), true);
   assert.equal(cardHasLink('Задача [[Другая]]', 'Заметка'), false);
@@ -138,6 +162,14 @@ test('F2: respects CRLF files', () => {
 
   assert.ok(result.markdown.includes('\r\n## 2026-11-15\r\n'));
   assert.equal(result.markdown.includes('\n\n\n'), false);
+});
+
+test('F2: appending preserves the exact existing note including trailing blank lines', () => {
+  const markdown = '# Journal\r\n\r\n## 2026-11-24\r\n\r\n\r\n\r\n';
+  const result = appendDatedBlock({ markdown, dateLabel: '2026-11-24', timeLabel: '18:10' });
+  assert.equal(result.ok, true);
+  assert.equal(result.markdown.slice(0, markdown.length), markdown);
+  assert.ok(result.markdown.slice(markdown.length).startsWith('## 2026-11-24 18:10\r\n'));
 });
 
 test('F2: refuses to append when the file ends inside code or comment', () => {

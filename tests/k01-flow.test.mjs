@@ -201,6 +201,36 @@ test('R04b: removed card keeps the created file and reports it for manual linkin
   assert.ok(notifications[0].includes('Новые/Удалённая карточка.md'));
 });
 
+test('inline creation waits for the board write and keeps the new file if linking fails', async () => {
+  resetNoteCreationInFlight();
+  const vault = createFakeVault();
+  let signalLinkStarted;
+  let finishLink;
+  const linkStarted = new Promise((resolve) => {
+    signalLinkStarted = resolve;
+  });
+  const linkResult = new Promise((resolve) => {
+    finishLink = resolve;
+  });
+  const ports = makePorts(vault, {
+    applyCardLink: () => {
+      signalLinkStarted();
+      return linkResult;
+    },
+  });
+  const card = { id: 'inline-card', titleRaw: 'Карточка с датой', noteTitle: 'Рабочая заметка' };
+  const pending = runNoteCreation(card, ports);
+  await linkStarted;
+  const duplicate = await runNoteCreation(card, ports);
+  finishLink(false);
+
+  assert.equal(duplicate.status, 'skipped');
+  const result = await pending;
+  assert.equal(result.status, 'created-unlinked');
+  assert.equal(result.file.path, 'Новые/Рабочая заметка.md');
+  assert.equal(vault.writes.length, 1);
+});
+
 test('R05: existing name gets a suffix and is never overwritten', async () => {
   resetNoteCreationInFlight();
   const vault = createFakeVault({
@@ -242,9 +272,9 @@ test('R06: template title matches the actually chosen file name', async () => {
   );
 });
 
-test('linkCardTitle keeps a newer title instead of overwriting it', () => {
-  assert.equal(linkCardTitle('Задача [[new]]', 'Старое', '[[x]]'), null);
-  assert.equal(linkCardTitle('Старое', 'Старое', '[[x]]'), '[[x]]');
-  assert.equal(linkCardTitle('Правка\nвторая строка', 'Правка', '[[x]]'), '[[x]]\nвторая строка');
-  assert.equal(linkCardTitle('заголовок', '', '[[x]]'), null);
+test('linkCardTitle adds a link to the latest title and preserves existing content', () => {
+  assert.equal(linkCardTitle('Задача [[new]]', 'Старое', '[[x]]'), 'Задача [[new]] [[x]]');
+  assert.equal(linkCardTitle('Старое', 'Старое', '[[x]]'), 'Старое [[x]]');
+  assert.equal(linkCardTitle('Правка\nвторая строка', 'Правка', '[[x]]'), 'Правка [[x]]\nвторая строка');
+  assert.equal(linkCardTitle('заголовок', '', '[[x]]'), 'заголовок [[x]]');
 });

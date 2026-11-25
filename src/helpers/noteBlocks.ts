@@ -178,10 +178,6 @@ export function isEndInsideOpenCodeOrComment(markdown: string): boolean {
   return inFence || inComment;
 }
 
-function trimTrailingBlankLines(markdown: string, newline: string): string {
-  return markdown.replace(/(\r?\n)+$/, '') + newline;
-}
-
 export function buildDatedBlock(
   heading: string,
   level: number,
@@ -211,10 +207,11 @@ export function appendDatedBlock(request: DatedBlockRequest): DatedBlockResult {
     headings.map((h) => h.text)
   );
 
-  const base = markdown.trim().length === 0 ? '' : trimTrailingBlankLines(markdown, newline);
-  const separator = base === '' ? '' : newline;
+  const ending = /(?:\r?\n){1,2}$/.exec(markdown)?.[0] || '';
+  const trailingNewlines = (ending.match(/\n/g) || []).length;
+  const separator = markdown ? newline.repeat(2 - trailingNewlines) : '';
   const block = buildDatedBlock(heading, level, newline, request.firstItemText);
-  const next = `${base}${separator}${block}`;
+  const next = `${markdown}${separator}${block}`;
 
   return { ok: true, markdown: next, heading, headingLevel: level };
 }

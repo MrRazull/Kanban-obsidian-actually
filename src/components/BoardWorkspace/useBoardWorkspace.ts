@@ -12,6 +12,7 @@ interface WorkspaceSession {
   removedAgenda: Record<string, { entry: BoardAgendaItem; index: number }>;
   hideDrafts: boolean;
   isReordering: boolean;
+  isExpanded: boolean;
 }
 
 interface ScopedWorkspaceSession {
@@ -36,6 +37,7 @@ function createSession(): WorkspaceSession {
     removedAgenda: {},
     hideDrafts: false,
     isReordering: false,
+    isExpanded: false,
   };
 }
 
@@ -316,6 +318,10 @@ export function useBoardWorkspace(boardPath: string, enabled: boolean): BoardWor
     setSession((current) => ({ ...current, isReordering: !current.isReordering }));
   }, []);
 
+  const toggleExpanded = useCallback(() => {
+    setSession((current) => ({ ...current, isExpanded: !current.isExpanded }));
+  }, []);
+
   const discussedCount = useMemo(
     () => session.agenda.filter((entry) => entry.status === 'discussed').length,
     [session.agenda]
@@ -349,6 +355,7 @@ export function useBoardWorkspace(boardPath: string, enabled: boolean): BoardWor
     moveAgenda,
     toggleHideDrafts,
     toggleReordering,
+    toggleExpanded,
   }), [
     addToAgenda,
     backToDiscussion,
@@ -371,6 +378,7 @@ export function useBoardWorkspace(boardPath: string, enabled: boolean): BoardWor
     showSummary,
     toggleHideDrafts,
     toggleReordering,
+    toggleExpanded,
     updateAgendaSnapshot,
   ]);
 }

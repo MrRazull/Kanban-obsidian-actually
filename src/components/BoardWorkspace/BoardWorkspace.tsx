@@ -1,12 +1,34 @@
 import classcat from 'classcat';
 import { Notice, parseLinktext, resolveSubpath, TFile } from 'obsidian';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'preact/compat';
+import type { App } from 'obsidian';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/compat';
 
-import { getCardSource } from '../../helpers/cardSource';
+import { getCardSource, removeCardSourceMetadata } from '../../helpers/cardSource';
+import { createNoteFromCard } from '../../helpers/createNoteFromCard';
+import { registerWorkspaceNoteContext, registerWorkspaceNoteDraftGuard, startLinkCardToNote } from '../../helpers/linkCardToNote';
 import { splitLinkTarget } from '../../helpers/linkTargets';
+import {
+  getWorkspaceNoteFiles,
+  readWorkspaceNote,
+  saveWorkspaceNote,
+  workspaceNoteText,
+} from '../../helpers/workspaceNotes';
+import type { WorkspaceNoteSnapshot } from '../../helpers/workspaceNotes';
 import { collectCancelledSymbols, collectDoneSymbols, getCheckCharKind } from '../../helpers/taskStatus';
 import { t } from '../../lang/helpers';
 import { removeBlockId } from '../../parsers/helpers/parser';
+import { BoardNoteDraftList, BoardNoteEditor } from './BoardNoteEditor';
+import type { BoardNoteConflict, BoardNoteDraft, BoardNoteDraftSummary, BoardNoteFileChoice, BoardNoteStatus } from './BoardNoteEditor';
+import {
+  createWorkspaceNoteDraftKey,
+  findWorkspaceNoteDraftByFile,
+  getWorkspaceNoteDraft,
+  getWorkspaceNoteDrafts,
+  removeWorkspaceNoteDraft,
+  subscribeWorkspaceNoteDrafts,
+  upsertWorkspaceNoteDraft,
+} from './workspaceNoteDrafts';
+import type { WorkspaceNoteDraftRecord } from './workspaceNoteDrafts';
 import { MarkdownRenderer } from '../MarkdownRenderer/MarkdownRenderer';
 import { KanbanContext } from '../context';
 import { DEFAULT_SUBTASK_DISPLAY, renderSubtaskMarkdown } from '../Item/subtasks';
@@ -44,6 +66,146 @@ interface SourceStateSession {
 const text = (key: string) => t(key as never) || key;
 const SOURCE_EXCERPT_MAX_LINES = 14;
 const SOURCE_EXCERPT_MAX_CHARS = 900;
+
+interface BoardCardIdentity {
+  id: string;
+  blockId: string;
+  titleRaw: string;
+  linklessTitle: string;
+}
+
+const knownBoardCards = new WeakMap<TFile, Map<string, BoardCardIdentity>>();
+
+function cardIdentity(item: Item): string {
+  const blockId = item.data.blockId?.trim();
+  return blockId ? `block:${blockId}` : `title:${item.data.titleRaw}`;
+}
+
+function linklessTitle(titleRaw: string): string {
+  return removeCardSourceMetadata(titleRaw)
+    .replace(/!?(?:\[\[)([^\]]+)(?:\]\])/g, (_whole, target: string) => target.split('|')[1] || '')
+    .replace(/\[([^\]]+)\]\((?:<[^>]+>|[^)]+)\)/g, '$1')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t]+$/g, ''))
+    .join('\n')
+    .trimEnd();
+}
+
+function appendBlockToDraft(current: string, block: string): string {
+  const content = block.trim();
+  if (!content || current.endsWith(content)) return current;
+  if (!current) return content;
+  const separator = current.endsWith('\n\n') ? '' : current.endsWith('\n') ? '\n' : '\n\n';
+  return `${current}${separator}${content}`;
+}
+
+function cardIdentities(items: readonly BoardWorkspaceItem[]): Map<string, BoardCardIdentity> {
+  return new Map(items.map(({ item }) => [item.id, {
+    id: item.id,
+    blockId: item.data.blockId?.trim() || '',
+    titleRaw: item.data.titleRaw,
+    linklessTitle: linklessTitle(item.data.titleRaw),
+  }]));
+}
+
+function rebindDraftCards(app: App, board: TFile, items: readonly BoardWorkspaceItem[]): void {
+  const currentCards = cardIdentities(items);
+  const previousCards = knownBoardCards.get(board);
+  knownBoardCards.set(board, currentCards);
+  if (!previousCards) return;
+
+  const current = Array.from(currentCards.values());
+  const previous = Array.from(previousCards.values());
+  for (const draft of getWorkspaceNoteDrafts(app, board)) {
+    if (currentCards.has(draft.cardId)) {
+      const card = currentCards.get(draft.cardId)!;
+      const identity = card.blockId ? `block:${card.blockId}` : `title:${card.titleRaw}`;
+      if (draft.cardIdentity !== identity || draft.cardTitleRaw !== card.titleRaw) {
+        upsertWorkspaceNoteDraft(app, board, {
+          ...draft,
+          cardIdentity: identity,
+          cardTitleRaw: card.titleRaw,
+        });
+      }
+      continue;
+    }
+
+    const oldCard = previousCards.get(draft.cardId);
+    let match: BoardCardIdentity | undefined;
+    if (oldCard?.blockId) {
+      const matches = current.filter((card) => card.blockId === oldCard.blockId);
+      if (matches.length === 1) match = matches[0];
+    } else if (oldCard) {
+      const exactMatches = current.filter((card) => card.titleRaw === oldCard.titleRaw);
+      if (exactMatches.length === 1) {
+        match = exactMatches[0];
+      } else {
+        const priorSameSignature = previous.filter((card) => card.linklessTitle === oldCard.linklessTitle);
+        const currentSameSignature = current.filter((card) => card.linklessTitle === oldCard.linklessTitle);
+        if (
+          priorSameSignature.length === 1 &&
+          currentSameSignature.length === 1 &&
+          currentSameSignature[0].titleRaw !== oldCard.titleRaw &&
+          getWorkspaceNoteFiles(app, board, currentSameSignature[0].titleRaw).includes(draft.file)
+        ) match = currentSameSignature[0];
+      }
+    }
+
+    if (!match) {
+      if (draft.releaseDraftGuard) {
+        draft.releaseDraftGuard();
+        upsertWorkspaceNoteDraft(app, board, { ...draft, editing: false, releaseDraftGuard: undefined });
+      }
+      continue;
+    }
+    upsertWorkspaceNoteDraft(app, board, {
+      ...draft,
+      cardId: match.id,
+      cardIdentity: match.blockId ? `block:${match.blockId}` : `title:${match.titleRaw}`,
+      cardTitleRaw: match.titleRaw,
+    });
+  }
+}
+
+function isLiveNoteFile(app: App, file: TFile): boolean {
+  return file.extension.toLowerCase() === 'md' && app.vault.getAbstractFileByPath(file.path) === file;
+}
+
+function unavailableDraft(app: App, draft: WorkspaceNoteDraftRecord): WorkspaceNoteDraftRecord {
+  draft.releaseDraftGuard?.();
+  const atOldPath = app.vault.getAbstractFileByPath(draft.notePath);
+  return {
+    ...draft,
+    latestSnapshot: undefined,
+    latestMissing: true,
+    conflictReason: atOldPath && atOldPath !== draft.file ? 'replaced' : 'deleted',
+    status: 'orphaned',
+    editing: false,
+    loading: false,
+    saving: false,
+    releaseDraftGuard: undefined,
+    statusMessage: text('The note is unavailable. Your draft is still here.'),
+  };
+}
+
+function reconcileDraftFiles(app: App, board: TFile): void {
+  for (const draft of getWorkspaceNoteDrafts(app, board)) {
+    if (!isLiveNoteFile(app, draft.file)) {
+      if (!draft.latestMissing) upsertWorkspaceNoteDraft(app, board, unavailableDraft(app, draft));
+      continue;
+    }
+    const path = draft.file.path;
+    if (draft.notePath === path || draft.latestMissing) continue;
+    upsertWorkspaceNoteDraft(app, board, {
+      ...draft,
+      notePath: path,
+      // Retain the exact base bytes so the next save still detects outside edits.
+      snapshot: draft.snapshot && { ...draft.snapshot, path },
+      latestSnapshot: undefined,
+      conflictReason: draft.status === 'conflict' ? 'renamed' : draft.conflictReason,
+    });
+  }
+}
 
 function normalizeHeading(value: string): string {
   return value.trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').toLocaleLowerCase();
@@ -175,14 +337,27 @@ export function BoardWorkspace({
   const sourceRequests = useRef(new Map<string, SourceRequest>());
   const sourceRequestSequence = useRef(0);
   sourceBoardPathRef.current = workspace.boardPath;
+  const boardFile = stateManager.file;
+  const noteDraftBoardRef = useRef(boardFile);
   const paneRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const summaryTextRef = useRef<HTMLTextAreaElement>(null);
   const [summarySelectionMessage, setSummarySelectionMessage] = useState('');
+  const [workspaceNoteDraftRevision, setWorkspaceNoteDraftRevision] = useState(0);
+  const [workspaceNoteSelections, setWorkspaceNoteSelections] = useState<Record<string, TFile | undefined>>({});
+  const [workspaceNoteFilesByCard, setWorkspaceNoteFilesByCard] = useState<Record<string, BoardNoteFileChoice>>({});
+  const [workspaceNoteStatuses, setWorkspaceNoteStatuses] = useState<Record<string, BoardNoteStatus>>({});
+  const [workspaceNotePreview, setWorkspaceNotePreview] = useState<{
+    file: TFile; path: string; text?: string; loading: boolean;
+  } | null>(null);
 
   const itemsById = useMemo(() => new Map(items.map((entry) => [entry.item.id, entry])), [items]);
   const itemsByIdRef = useRef(itemsById);
   itemsByIdRef.current = itemsById;
+  const workspaceNoteDraftRecords = useMemo(
+    () => getWorkspaceNoteDrafts(view.app, boardFile),
+    [view.app, boardFile, workspaceNoteDraftRevision]
+  );
   const sourceStates = sourceStateSession.boardPath === workspace.boardPath
     ? sourceStateSession.entries
     : new Map<string, SourceState>();
@@ -198,14 +373,70 @@ export function BoardWorkspace({
   }, []);
   const activeEntry = workspace.activeItemId ? itemsById.get(workspace.activeItemId) : undefined;
   const activeItem = activeEntry?.item;
+  const activeItemIdRef = useRef(activeItem?.id);
+  activeItemIdRef.current = activeItem?.id;
   const activeTitle = activeItem ? itemTextParts(activeItem) : null;
   const activeCapturedContext = capturedContext?.itemId === activeItem?.id ? capturedContext : undefined;
   const noteSourceLink = activeItem ? getCardSource(activeItem.data.titleRaw) : undefined;
-  const noteSourceTarget = noteSourceLink ? splitLinkTarget(noteSourceLink) : null;
-  const noteSourceFile = noteSourceTarget
-    ? view.app.metadataCache.getFirstLinkpathDest(noteSourceTarget.path, workspace.boardPath)
-    : null;
-  const noteSourceAvailable = noteSourceFile instanceof TFile && noteSourceFile.extension === 'md';
+  const dateTrigger = stateManager.getSetting('date-trigger') as string | undefined;
+  const workspaceNoteFiles = activeItem && workspace.isOpen && workspace.view === 'details'
+    ? (() => {
+      const candidates = getWorkspaceNoteFiles(view.app, boardFile, activeItem.data.titleRaw, dateTrigger);
+      const remembered = workspaceNoteDraftRecords
+        .filter((draft) => draft.cardId === activeItem.id && draft.editing && !draft.latestMissing)
+        .map((draft) => draft.file);
+      const unlinked = workspaceNoteFilesByCard[activeItem.id]?.file;
+      const files = new Set([...candidates, ...remembered, ...(unlinked ? [unlinked] : [])]);
+      return Array.from(files).filter((file) => isLiveNoteFile(view.app, file)).map((file) => ({ path: file.path, file }));
+    })()
+    : [];
+  const storedWorkspaceNoteFile = activeItem ? workspaceNoteSelections[activeItem.id] : undefined;
+  const selectedWorkspaceNote = workspaceNoteFiles.find((choice) => choice.file === storedWorkspaceNoteFile) ||
+    (workspaceNoteFiles.length === 1 ? workspaceNoteFiles[0] : undefined);
+  const activeWorkspaceNoteDraftRecord = selectedWorkspaceNote
+    ? findWorkspaceNoteDraftByFile(view.app, boardFile, selectedWorkspaceNote.file)
+    : undefined;
+  const activeWorkspaceNoteDraft: BoardNoteDraft | undefined = activeWorkspaceNoteDraftRecord
+    ? {
+      snapshot: activeWorkspaceNoteDraftRecord.snapshot,
+      textBeforeReconcile: activeWorkspaceNoteDraftRecord.textBeforeReconcile,
+      text: activeWorkspaceNoteDraftRecord.text,
+      editing: activeWorkspaceNoteDraftRecord.editing,
+      loading: activeWorkspaceNoteDraftRecord.loading,
+      saving: activeWorkspaceNoteDraftRecord.saving,
+      status: activeWorkspaceNoteDraftRecord.status,
+      statusMessage: activeWorkspaceNoteDraftRecord.statusMessage,
+    }
+    : undefined;
+  const activeWorkspaceNoteConflict: BoardNoteConflict | undefined = activeWorkspaceNoteDraftRecord?.status === 'conflict' ||
+    activeWorkspaceNoteDraftRecord?.status === 'orphaned'
+    ? {
+      key: activeWorkspaceNoteDraftRecord.key,
+      reason: activeWorkspaceNoteDraftRecord.conflictReason || (activeWorkspaceNoteDraftRecord.latestMissing ? 'deleted' : 'changed'),
+      localText: activeWorkspaceNoteDraftRecord.text,
+      localPath: activeWorkspaceNoteDraftRecord.snapshot?.path || activeWorkspaceNoteDraftRecord.notePath,
+      latestPath: activeWorkspaceNoteDraftRecord.latestSnapshot?.path,
+      latestSnapshot: activeWorkspaceNoteDraftRecord.latestSnapshot,
+      latestText: activeWorkspaceNoteDraftRecord.latestSnapshot
+        ? workspaceNoteText(activeWorkspaceNoteDraftRecord.latestSnapshot.markdown)
+        : undefined,
+      latestMissing: activeWorkspaceNoteDraftRecord.latestMissing,
+    }
+    : undefined;
+  const workspaceNoteDraftSummaries: BoardNoteDraftSummary[] = workspaceNoteDraftRecords
+    .filter((draft) => draft.status === 'conflict' ||
+      (!!draft.snapshot && workspaceNoteText(draft.snapshot.markdown) !== draft.text))
+    .map((draft) => ({
+      key: draft.key,
+      cardId: draft.cardId,
+      notePath: draft.notePath,
+      title: draft.file.basename || draft.notePath,
+      updatedAt: draft.updatedAt,
+      state: draft.status === 'orphaned' || !isLiveNoteFile(view.app, draft.file) ||
+        (!itemsById.has(draft.cardId) && items.filter((entry) => cardIdentity(entry.item) === draft.cardIdentity).length !== 1)
+        ? 'orphaned' : draft.status === 'conflict' ? 'conflict' : 'editing',
+    }));
+  const activeWorkspaceNoteStatus = activeItem ? workspaceNoteStatuses[activeItem.id] : undefined;
   const topicId = workspace.topicItemId || workspace.agenda[0]?.itemId || null;
   const topic = topicId ? workspace.agenda.find((entry) => entry.itemId === topicId) : undefined;
   const topicEntry = topic ? itemsById.get(topic.itemId) : undefined;
@@ -227,13 +458,39 @@ export function BoardWorkspace({
   const cardTitleId = view.id + '-workspace-card-title';
 
   useEffect(() => {
+    const app = view.app;
+    const unsubscribe = subscribeWorkspaceNoteDrafts(app, boardFile, () => {
+      setWorkspaceNoteDraftRevision((revision) => revision + 1);
+    });
+    const reconcile = () => reconcileDraftFiles(app, boardFile);
+    reconcile();
+    const renameRef = app.vault.on('rename', reconcile);
+    const deleteRef = app.vault.on('delete', reconcile);
+    return () => {
+      unsubscribe();
+      app.vault.offref(renameRef);
+      app.vault.offref(deleteRef);
+    };
+  }, [boardFile, view.app]);
+
+  useEffect(() => {
+    rebindDraftCards(view.app, boardFile, items);
+  }, [boardFile, items, view.app]);
+  useEffect(() => {
     for (const [key, request] of sourceRequests.current) {
       if (request.boardPath !== workspace.boardPath) sourceRequests.current.delete(key);
     }
     setSourceStateSession((current) => current.boardPath === workspace.boardPath
       ? current
       : { boardPath: workspace.boardPath, entries: new Map() });
-  }, [workspace.boardPath]);
+    if (noteDraftBoardRef.current !== boardFile) {
+      noteDraftBoardRef.current = boardFile;
+      setWorkspaceNoteSelections({});
+      setWorkspaceNoteFilesByCard({});
+      setWorkspaceNoteStatuses({});
+      setWorkspaceNotePreview(null);
+    }
+  }, [boardFile, workspace.boardPath]);
 
   useEffect(() => {
     for (const [key, request] of sourceRequests.current) {
@@ -331,6 +588,29 @@ export function BoardWorkspace({
     pane.ownerDocument.defaultView?.requestAnimationFrame(() => headingRef.current?.focus({ preventScroll: true }));
   }, [workspace.activeItemId, workspace.isOpen, workspace.view]);
 
+  useLayoutEffect(() => {
+    if (!activeItem) return undefined;
+    const cardId = activeItem.id;
+    const context = workspace.isOpen && workspace.view === 'details' && selectedWorkspaceNote
+      ? {
+        file: selectedWorkspaceNote.file,
+        path: selectedWorkspaceNote.path,
+        isEditing: !!activeWorkspaceNoteDraftRecord?.editing,
+      }
+      : null;
+    registerWorkspaceNoteContext(stateManager, view.leaf, cardId, context);
+    return () => registerWorkspaceNoteContext(stateManager, view.leaf, cardId, null);
+  }, [
+    activeItem?.id,
+    activeWorkspaceNoteDraftRecord?.editing,
+    selectedWorkspaceNote?.file,
+    selectedWorkspaceNote?.path,
+    stateManager,
+    view.leaf,
+    workspace.isOpen,
+    workspace.view,
+  ]);
+
   if ((!workspace.enabled && !workspace.detailsOnly) || !workspace.isOpen) return null;
 
   const returnToCard = (itemId: string | null, restoreOrigin = false) => {
@@ -370,11 +650,369 @@ export function BoardWorkspace({
     }
   };
 
+  const createAnotherFromSource = async () => {
+    if (activeCapturedContext?.createAnother) {
+      try {
+        await activeCapturedContext.createAnother();
+      } catch (error) {
+        new Notice(error instanceof Error ? error.message : text('Source unavailable'));
+      }
+      return;
+    }
+    await createAnother();
+  };
+
   const addCurrentToAgenda = () => {
     if (!activeItem || !activeEntry) return;
     const itemId = activeItem.id;
     workspace.addToAgenda(itemId, titleLine(activeItem), activeEntry.laneTitle);
     void loadSource(itemId);
+  };
+
+  const app = view.app;
+  const draftForFile = (file: TFile) => findWorkspaceNoteDraftByFile(app, boardFile, file);
+  const fileForPath = (path: string) => workspaceNoteFiles.find((choice) => choice.path === path)?.file;
+  const draftForPath = (path: string) => {
+    const file = fileForPath(path);
+    return file && file.path === path && isLiveNoteFile(app, file) ? draftForFile(file) : undefined;
+  };
+  const getDraft = (key: string) => getWorkspaceNoteDraft(app, boardFile, key);
+  const putDraft = (draft: WorkspaceNoteDraftRecord) => upsertWorkspaceNoteDraft(app, boardFile, draft);
+
+  const guardDraft = (draft: WorkspaceNoteDraftRecord): WorkspaceNoteDraftRecord => {
+    if (draft.releaseDraftGuard) return draft;
+    return { ...draft, releaseDraftGuard: registerWorkspaceNoteDraftGuard(app, boardFile, draft.file) };
+  };
+
+  const editWorkspaceNote = async (
+    item: Item,
+    path: string,
+    file: TFile,
+    appendText?: string
+  ): Promise<WorkspaceNoteDraftRecord | undefined> => {
+    if (file.path !== path || !isLiveNoteFile(app, file)) return undefined;
+
+    const current = draftForFile(file);
+    if (current?.loading || current?.saving) {
+      if (appendText) new Notice(text(current.saving ? 'Saving note…' : 'Loading note…'));
+      return undefined;
+    }
+    if (current?.status === 'orphaned') return undefined;
+    if (current?.snapshot) {
+      const owner = itemsByIdRef.current.get(current.cardId)?.item || item;
+      const next = guardDraft({
+        ...current,
+        cardId: owner.id,
+        cardIdentity: cardIdentity(owner),
+        cardTitleRaw: owner.data.titleRaw,
+        text: appendText ? appendBlockToDraft(current.text, appendText) : current.text,
+        editing: true,
+        updatedAt: Date.now(),
+      });
+      putDraft(next);
+      return next;
+    }
+
+    const pending = guardDraft({
+      ...current,
+      key: current?.key ?? createWorkspaceNoteDraftKey(),
+      cardId: item.id,
+      cardIdentity: cardIdentity(item),
+      cardTitleRaw: item.data.titleRaw,
+      notePath: path,
+      file,
+      text: '',
+      editing: true,
+      loading: true,
+      saving: false,
+      status: undefined,
+      statusMessage: text('Loading note…'),
+      updatedAt: Date.now(),
+    });
+    putDraft(pending);
+
+    try {
+      const snapshot = await readWorkspaceNote(app, file);
+      const latest = getDraft(pending.key);
+      if (!latest?.loading) return undefined;
+      const baseText = workspaceNoteText(snapshot.markdown);
+      const next: WorkspaceNoteDraftRecord = {
+        ...latest,
+        notePath: snapshot.path,
+        snapshot,
+        text: appendText ? appendBlockToDraft(baseText, appendText) : baseText,
+        loading: false,
+        statusMessage: undefined,
+        updatedAt: Date.now(),
+      };
+      putDraft(next);
+      return next;
+    } catch {
+      const latest = getDraft(pending.key);
+      if (!latest?.loading) return undefined;
+      latest.releaseDraftGuard?.();
+      putDraft({
+        ...latest,
+        editing: false,
+        loading: false,
+        status: 'error',
+        statusMessage: text('Could not load the note.'),
+        releaseDraftGuard: undefined,
+      });
+      return undefined;
+    }
+  };
+
+  const updateWorkspaceNoteText = (path: string, value: string) => {
+    const current = draftForPath(path);
+    if (!current?.editing || current.loading || current.saving) return;
+    putDraft({
+      ...current,
+      text: value,
+      status: current.status === 'conflict' ? 'conflict' : 'editing',
+      statusMessage: current.status === 'conflict' ? current.statusMessage : undefined,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const saveWorkspaceNoteDraft = async (path: string) => {
+    const draft = draftForPath(path);
+    if (
+      !draft?.snapshot || !draft.editing || draft.loading || draft.saving ||
+      draft.status === 'conflict' || draft.status === 'orphaned' || draft.snapshot.path !== path
+    ) return;
+
+    putDraft({
+      ...draft,
+      saving: true,
+      statusMessage: text('Saving note…'),
+      updatedAt: Date.now(),
+    });
+
+    try {
+      await saveWorkspaceNote(app, draft.snapshot, draft.text);
+      const current = getDraft(draft.key);
+      if (!current?.saving) return;
+      current.releaseDraftGuard?.();
+      putDraft({
+        ...current,
+        snapshot: undefined,
+        latestSnapshot: undefined,
+        textBeforeReconcile: undefined,
+        text: '',
+        editing: false,
+        saving: false,
+        status: 'saved',
+        statusMessage: text('Saved'),
+        conflictReason: undefined,
+        releaseDraftGuard: undefined,
+        updatedAt: Date.now(),
+      });
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      const latestSnapshot = await readWorkspaceNote(app, draft.file).catch(() => undefined);
+      const current = getDraft(draft.key);
+      if (!current?.saving) return;
+      if (!isLiveNoteFile(app, draft.file) || (code === 'unavailable' && !latestSnapshot)) {
+        putDraft(unavailableDraft(app, current));
+        return;
+      }
+
+      const renamed = !!latestSnapshot && latestSnapshot.path !== path;
+      const changed = !!latestSnapshot && latestSnapshot.markdown !== draft.snapshot.markdown;
+      const conflict = code === 'native-editor' || code === 'conflict' || renamed || changed;
+      putDraft({
+        ...current,
+        latestSnapshot,
+        conflictReason: code === 'native-editor' ? 'native-editor' : renamed ? 'renamed' : 'changed',
+        saving: false,
+        status: conflict ? 'conflict' : 'error',
+        statusMessage: text(conflict
+          ? 'The note changed elsewhere. Your draft is still here.'
+          : 'Could not save the note. Your draft is still here.'),
+        updatedAt: Date.now(),
+      });
+    }
+  };
+
+  const cancelWorkspaceNoteEdit = (path: string) => {
+    const draft = draftForPath(path);
+    if (!draft || draft.saving) return;
+    removeWorkspaceNoteDraft(app, boardFile, draft.key);
+  };
+
+  const refreshLatestForDraft = async (key: string) => {
+    const draft = getDraft(key);
+    if (draft?.status !== 'conflict' || draft.saving) return;
+    try {
+      const latestSnapshot = await readWorkspaceNote(app, draft.file);
+      const current = getDraft(key);
+      if (current?.status !== 'conflict' || current.latestSnapshot !== draft.latestSnapshot) return;
+      if (latestSnapshot.path === current.latestSnapshot?.path &&
+          latestSnapshot.markdown === current.latestSnapshot.markdown) return;
+      putDraft({ ...current, latestSnapshot });
+    } catch {
+      const current = getDraft(key);
+      if (current?.status !== 'conflict') return;
+      if (isLiveNoteFile(app, current.file)) new Notice(text('Could not load the note.'));
+      else putDraft(unavailableDraft(app, current));
+    }
+  };
+
+  const copyWorkspaceNoteDraft = async (key: string) => {
+    const draft = getDraft(key);
+    if (!draft) return;
+    try {
+      const clipboard = view.containerEl.ownerDocument.defaultView?.navigator.clipboard;
+      if (!clipboard?.writeText) throw new Error('Clipboard is unavailable');
+      await clipboard.writeText(draft.text);
+      new Notice(text('Draft copied to clipboard.'));
+    } catch {
+      new Notice(text('Could not copy the draft.'));
+    }
+  };
+
+  const resumeWorkspaceNoteDraft = (key: string) => {
+    reconcileDraftFiles(app, boardFile);
+    const draft = getDraft(key);
+    if (!draft || draft.latestMissing || draft.loading || draft.saving) return;
+
+    const currentItem = itemsById.get(draft.cardId)?.item;
+    const identityMatches = items.filter((entry) => cardIdentity(entry.item) === draft.cardIdentity);
+    const item = currentItem || (identityMatches.length === 1 ? identityMatches[0].item : undefined);
+    if (!item) return;
+    setWorkspaceNoteSelections((current) => ({ ...current, [item.id]: draft.file }));
+    workspace.openDetails(item.id);
+    putDraft(guardDraft({
+      ...draft,
+      cardId: item.id,
+      cardIdentity: cardIdentity(item),
+      cardTitleRaw: item.data.titleRaw,
+      editing: true,
+      updatedAt: Date.now(),
+    }));
+  };
+
+  const useLatestAsWorkspaceNoteBase = async (key: string, displayedLatest: WorkspaceNoteSnapshot) => {
+    const draft = getDraft(key);
+    if (draft?.status !== 'conflict' || draft.latestSnapshot !== displayedLatest) return;
+    try {
+      const latestSnapshot = await readWorkspaceNote(app, draft.file);
+      const current = getDraft(key);
+      if (current?.status !== 'conflict' || current.latestSnapshot !== displayedLatest) return;
+
+      if (latestSnapshot.path !== displayedLatest.path || latestSnapshot.markdown !== displayedLatest.markdown) {
+        putDraft({ ...current, latestSnapshot });
+        return;
+      }
+      putDraft({
+        ...current,
+        notePath: latestSnapshot.path,
+        snapshot: latestSnapshot,
+        latestSnapshot: undefined,
+        textBeforeReconcile: current.text,
+        conflictReason: undefined,
+        status: 'editing',
+        statusMessage: undefined,
+        updatedAt: Date.now(),
+      });
+    } catch {
+      await refreshLatestForDraft(key);
+    }
+  };
+
+  const addTaskToWorkspaceNote = async (path: string) => {
+    if (!activeItem) return;
+    const file = fileForPath(path);
+    if (!file || file.path !== path || !isLiveNoteFile(app, file)) return;
+    const found = draftForFile(file);
+    const draft = found?.snapshot && found.editing ? found : await editWorkspaceNote(activeItem, path, file);
+    if (!draft) return;
+    const current = getDraft(draft.key);
+    if (!current?.editing || current.loading || current.saving) return;
+    const prefix = current.text && !current.text.endsWith('\n') ? '\n' : '';
+    updateWorkspaceNoteText(path, `${current.text}${prefix}- [ ] `);
+  };
+
+  const previewWorkspaceNote = async (path: string) => {
+    const file = fileForPath(path);
+    if (!file) return;
+    const pending = { file, path, loading: true };
+    setWorkspaceNotePreview(pending);
+    const snapshot = await readWorkspaceNote(app, file).catch(() => undefined);
+    setWorkspaceNotePreview((current) => current === pending
+      ? { file, path, loading: false, text: snapshot && workspaceNoteText(snapshot.markdown) }
+      : current);
+  };
+
+  const bindWorkspaceNote = () => {
+    if (!activeItem) return;
+    startLinkCardToNote({
+      app: view.app,
+      stateManager,
+      cardId: activeItem.id,
+      boardLeaf: view.leaf,
+    });
+  };
+
+  const createWorkspaceNote = async () => {
+    if (!activeItem) return;
+
+    const item = activeItem;
+    const itemId = item.id;
+    const boardPath = workspace.boardPath;
+    const inlineTitle = activeTitle?.title || titleLine(item);
+    setWorkspaceNoteStatuses((current) => ({
+      ...current,
+      [itemId]: { kind: 'creating', message: text('Creating note…') },
+    }));
+
+    try {
+      const result = await createNoteFromCard({ app: view.app, stateManager, item, inlineTitle });
+      if (sourceBoardPathRef.current !== boardPath) return;
+
+      const path = result.file?.path;
+      if (result.status === 'error' || result.status === 'skipped') {
+        setWorkspaceNoteStatuses((current) => ({
+          ...current,
+          [itemId]: { kind: 'error', message: result.message || text('Could not create the note.') },
+        }));
+        return;
+      }
+      if (!path) {
+        setWorkspaceNoteStatuses((current) => ({
+          ...current,
+          [itemId]: { kind: 'error', message: text('The created note path is unavailable.') },
+        }));
+        return;
+      }
+
+      const createdFile = result.file instanceof TFile && isLiveNoteFile(app, result.file) ? result.file : undefined;
+      const isUnlinked = result.status === 'created-unlinked';
+      const message = isUnlinked
+        ? text('Note created but could not be linked: {path}').replace('{path}', path)
+        : text('Note created: {path}').replace('{path}', path);
+      setWorkspaceNoteStatuses((current) => ({
+        ...current,
+        [itemId]: { kind: isUnlinked ? 'created-unlinked' : 'created', message },
+      }));
+
+      const createdChoice = createdFile ? { path, file: createdFile } : undefined;
+      if (isUnlinked && createdChoice) {
+        setWorkspaceNoteFilesByCard((current) => ({ ...current, [itemId]: createdChoice }));
+      }
+      if (!createdFile) return;
+
+      setWorkspaceNoteSelections((current) => ({ ...current, [itemId]: createdFile }));
+      const cardStillOpen = activeItemIdRef.current === itemId && itemsByIdRef.current.has(itemId);
+      if (cardStillOpen) await editWorkspaceNote(item, path, createdFile);
+    } catch {
+      if (sourceBoardPathRef.current !== boardPath) return;
+      setWorkspaceNoteStatuses((current) => ({
+        ...current,
+        [itemId]: { kind: 'error', message: text('Could not create the note.') },
+      }));
+    }
   };
 
   const openSummary = async () => {
@@ -393,6 +1031,23 @@ export function BoardWorkspace({
       : undefined;
     return { ...entry, sourceLink };
   }), sourceLabels()) : '';
+  const summaryNoteTargets: Array<{ cardId: string; file: TFile }> = [];
+  if (workspace.view === 'summary') {
+    workspace.agenda.forEach((entry) => {
+      const item = itemsById.get(entry.itemId)?.item;
+      if (!item) return;
+      getWorkspaceNoteFiles(app, boardFile, item.data.titleRaw, dateTrigger)
+        .forEach((file) => summaryNoteTargets.push({ cardId: item.id, file }));
+    });
+  }
+  const writeSummaryToWorkspaceNote = async (cardId: string, path: string) => {
+    const item = itemsById.get(cardId)?.item;
+    const file = summaryNoteTargets.find((target) => target.cardId === cardId && target.file.path === path)?.file;
+    if (!item || !file || !summary.trim() || view.app.vault.getAbstractFileByPath(path) !== file) return;
+    setWorkspaceNoteSelections((current) => ({ ...current, [cardId]: file }));
+    workspace.openDetails(cardId);
+    await editWorkspaceNote(item, path, file, summary.trim());
+  };
   const currentTopicIndex = topic
     ? workspace.agenda.findIndex((entry) => entry.itemId === topic.itemId)
     : -1;
@@ -406,7 +1061,7 @@ export function BoardWorkspace({
   return (
     <aside
       ref={paneRef}
-      className="kanban-plugin__workspace-pane"
+      className={classcat(['kanban-plugin__workspace-pane', workspace.isExpanded && 'is-expanded'])}
       data-testid="board-workspace-pane"
       data-workspace-mode={workspace.view}
       data-capture-context={activeCapturedContext ? 'note' : undefined}
@@ -414,10 +1069,11 @@ export function BoardWorkspace({
       aria-labelledby={headingId}
       data-view={workspace.view}
       onKeyDown={(event) => {
-        if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+        if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
         event.preventDefault();
         event.stopPropagation();
-        if (activeCapturedContext || workspace.detailsOnly) returnToBoard();
+        if (workspace.isExpanded) workspace.toggleExpanded();
+        else if (activeCapturedContext || workspace.detailsOnly) returnToBoard();
         else workspace.close(true);
       }}
     >
@@ -511,16 +1167,48 @@ export function BoardWorkspace({
                     {text('Return to note')}
                   </button>
                 )}
-                {(activeCapturedContext?.createAnother || noteSourceAvailable) && (
+                {activeCapturedContext?.createAnother && !noteSourceLink && (
                   <button
                     type="button"
                     data-workspace-action="create-another"
-                    onClick={() => { void createAnother(); }}
+                    onClick={() => { void createAnotherFromSource(); }}
                   >
                     {text('Create another card from this note')}
                   </button>
                 )}
               </div>
+
+              <BoardNoteEditor
+                key={activeItem.id}
+                files={workspaceNoteFiles}
+                selectedPath={selectedWorkspaceNote?.path || ''}
+                draft={activeWorkspaceNoteDraft}
+                drafts={workspaceNoteDraftSummaries}
+                conflict={activeWorkspaceNoteConflict}
+                creationStatus={activeWorkspaceNoteStatus}
+                isExpanded={workspace.isExpanded}
+                previewText={workspaceNotePreview && selectedWorkspaceNote && workspaceNotePreview.file === selectedWorkspaceNote.file &&
+                  workspaceNotePreview.path === selectedWorkspaceNote.path
+                  ? workspaceNotePreview.text : undefined}
+                previewLoading={!!workspaceNotePreview && !!selectedWorkspaceNote &&
+                  workspaceNotePreview.file === selectedWorkspaceNote.file && workspaceNotePreview.path === selectedWorkspaceNote.path &&
+                  workspaceNotePreview.loading}
+                onSelectFile={(path) => setWorkspaceNoteSelections((current) => ({ ...current, [activeItem.id]: fileForPath(path) }))}
+                onCreate={() => { void createWorkspaceNote(); }}
+                onEdit={(file, path) => { void editWorkspaceNote(activeItem, path, file); }}
+                onDraftChange={(path, value) => updateWorkspaceNoteText(path, value)}
+                onSave={(path) => { void saveWorkspaceNoteDraft(path); }}
+                onCancel={(path) => cancelWorkspaceNoteEdit(path)}
+                onToggleExpanded={workspace.toggleExpanded}
+                onResumeDraft={resumeWorkspaceNoteDraft}
+                onCopyDraft={(key) => { void copyWorkspaceNoteDraft(key); }}
+                onReadLatest={(key) => { void refreshLatestForDraft(key); }}
+                onCompare={(key) => { void refreshLatestForDraft(key); }}
+                onUseLatestAsBase={(key, latest) => { void useLatestAsWorkspaceNoteBase(key, latest); }}
+                onAddTask={(path) => { void addTaskToWorkspaceNote(path); }}
+                onBind={bindWorkspaceNote}
+                onPreview={(path) => { void previewWorkspaceNote(path); }}
+              />
 
               {noteSourceLink && (
                 <NoteSourceDisclosure
@@ -528,6 +1216,9 @@ export function BoardWorkspace({
                   sourceItem={activeItem}
                   boardPath={workspace.boardPath}
                   sourceLink={noteSourceLink}
+                  onCreateAnother={(activeCapturedContext?.createAnother || onCreateAnother)
+                    ? () => { void createAnotherFromSource(); }
+                    : undefined}
                 />
               )}
               <SourceDisclosure
@@ -538,10 +1229,17 @@ export function BoardWorkspace({
               />
             </article>
           ) : (
-            <div className="kanban-plugin__workspace-empty" role="status">
-              <p>{text('Card no longer available')}</p>
-              {workspace.activeItemId && <button type="button" onClick={() => workspace.openDiscussion()}>{text('Continue discussion')}</button>}
-            </div>
+            <>
+              <div className="kanban-plugin__workspace-empty" role="status">
+                <p>{text('Card no longer available')}</p>
+                {workspace.activeItemId && <button type="button" onClick={() => workspace.openDiscussion()}>{text('Continue discussion')}</button>}
+              </div>
+              <BoardNoteDraftList
+                drafts={workspaceNoteDraftSummaries}
+                onResumeDraft={resumeWorkspaceNoteDraft}
+                onCopyDraft={(key) => { void copyWorkspaceNoteDraft(key); }}
+              />
+            </>
           )}
         </div>
       )}
@@ -599,7 +1297,30 @@ export function BoardWorkspace({
             </button>
             <span className="kanban-plugin__workspace-live" aria-live="polite">{summarySelectionMessage}</span>
           </div>
+          {summaryNoteTargets.length > 0 && (
+            <div className="kanban-plugin__workspace-actions kanban-plugin__workspace-summary-note-actions">
+              {summaryNoteTargets.map(({ cardId, file }) => (
+                <button
+                  key={`${cardId}:${file.path}`}
+                  type="button"
+                  data-workspace-action="write-summary-to-note"
+                  data-card-id={cardId}
+                  data-note-path={file.path}
+                  onClick={() => { void writeSummaryToWorkspaceNote(cardId, file.path); }}
+                >
+                  {text('Write summary to {path}').replace('{path}', file.path)}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
+      )}
+      {workspace.view !== 'details' && (
+        <BoardNoteDraftList
+          drafts={workspaceNoteDraftSummaries}
+          onResumeDraft={resumeWorkspaceNoteDraft}
+          onCopyDraft={(key) => { void copyWorkspaceNoteDraft(key); }}
+        />
       )}
     </aside>
   );
@@ -694,6 +1415,7 @@ interface NoteSourceDisclosureProps {
   sourceItem: Item;
   boardPath: string;
   sourceLink: string;
+  onCreateAnother?(): void;
 }
 
 interface NoteExcerptState {
@@ -703,7 +1425,7 @@ interface NoteExcerptState {
   failed?: boolean;
 }
 
-function NoteSourceDisclosure({ itemId, sourceItem, boardPath, sourceLink }: NoteSourceDisclosureProps) {
+function NoteSourceDisclosure({ itemId, sourceItem, boardPath, sourceLink, onCreateAnother }: NoteSourceDisclosureProps) {
   const { view } = useContext(KanbanContext);
   const [excerptOpen, setExcerptOpen] = useState(false);
   const [excerptState, setExcerptState] = useState<NoteExcerptState | null>(null);
@@ -802,6 +1524,15 @@ function NoteSourceDisclosure({ itemId, sourceItem, boardPath, sourceLink }: Not
         >
           {text('Open source')}
         </button>
+        {onCreateAnother && (
+          <button
+            type="button"
+            data-workspace-action="create-another"
+            onClick={onCreateAnother}
+          >
+            {text('Create another card from this note')}
+          </button>
+        )}
       </div>
       <details
         className="kanban-plugin__workspace-note-fragment"

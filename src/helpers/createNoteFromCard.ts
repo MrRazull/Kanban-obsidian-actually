@@ -6,26 +6,39 @@
  * пишет через «активную» вкладку.
  */
 import { App, Notice, TFile, TFolder, moment } from 'obsidian';
+import type { WorkspaceLeaf } from 'obsidian';
 import { t } from 'src/lang/helpers';
 import { getDefaultDateFormat, getDefaultTimeFormat } from 'src/components/helpers';
+import { updateParentEntity } from 'src/dnd/util/data';
 import type { BoardModifiers } from 'src/helpers/boardModifiers';
 import type { StateManager } from 'src/StateManager';
 import type { Board, Item } from 'src/components/types';
 import type { Path } from 'src/dnd/types';
 
+import { appendLinkToCardTitle, cardHasLink } from './cardLinks';
+import { getWorkspaceNoteFiles, hasKanbanFrontmatter } from './workspaceNotes';
 import {
   NoteCreationResult,
   findCardById,
-  linkCardTitle,
+  noteNameFromCardTitle,
   runNoteCreation,
 } from './noteCreationFlow';
 
-export interface CreateNoteFromCardOptions {
+interface NoteCardContext {
   app: App;
   stateManager: StateManager;
+  item: Item;
+}
+
+export interface CreateNoteFromCardOptions extends NoteCardContext {
   boardModifiers: BoardModifiers;
   path: Path;
-  item: Item;
+  boardLeaf?: WorkspaceLeaf;
+}
+
+interface InlineNoteFromCardOptions extends NoteCardContext {
+  inlineTitle: string;
+  boardLeaf?: WorkspaceLeaf;
 }
 
 export type { NoteCreationResult, NoteCreationStatus } from './noteCreationFlow';
@@ -41,25 +54,76 @@ export function resolveNewNoteFolder(app: App, stateManager: StateManager): TFol
   return app.fileManager.getNewFileParent(stateManager.file.path);
 }
 
-function openCreatedFile(app: App, file: TFile) {
+function openCreatedFile(app: App, file: TFile, boardLeaf?: WorkspaceLeaf) {
   const workspace = app.workspace as any;
-  const leaf =
-    typeof workspace.getLeaf === 'function' ? workspace.getLeaf('split') : workspace.splitActiveLeaf();
+  let boardLeafIsOpen = false;
+  if (boardLeaf && typeof workspace.iterateAllLeaves === 'function') {
+    workspace.iterateAllLeaves((leaf: WorkspaceLeaf) => {
+      if (leaf === boardLeaf) boardLeafIsOpen = true;
+    });
+  }
+  const leaf: WorkspaceLeaf = boardLeafIsOpen
+    ? (() => {
+        workspace.setActiveLeaf(boardLeaf, false, true);
+        const split = workspace.getLeaf('split');
+        return split === boardLeaf ? workspace.getLeaf('tab') : split;
+      })()
+    : workspace.getLeaf('tab');
+  return leaf.openFile(file);
+}
 
-  leaf.openFile(file).then(() => {
-    app.workspace.setActiveLeaf(leaf, false, true);
-  });
+async function linkCreatedNote(
+  stateManager: StateManager,
+  app: App,
+  cardId: string,
+  link: string,
+  notePath: string
+): Promise<boolean> {
+  let alreadyLinked = false;
+  try {
+    const written = await stateManager.transact((board) => {
+      const located = findCardById<Item>(board, cardId);
+      if (!located) return null;
+
+      const dateTrigger = String(stateManager.getSetting('date-trigger') || '@');
+      alreadyLinked = cardHasLink(located.item.data.titleRaw, link, dateTrigger) ||
+        getWorkspaceNoteFiles(
+          app,
+          stateManager.file,
+          located.item.data.titleRaw,
+          dateTrigger
+        ).some((file) => file.path === notePath);
+      if (alreadyLinked) return null;
+
+      const nextTitleRaw = appendLinkToCardTitle(located.item.data.titleRaw, link, dateTrigger);
+      if (nextTitleRaw === null) {
+        return null;
+      }
+
+      const updated = stateManager.updateItemContent(located.item, nextTitleRaw);
+      const childIndex = located.path[located.path.length - 1];
+      return updateParentEntity(board, located.path, {
+        children: { [childIndex]: { $set: updated } },
+      }) as Board;
+    }, t('Link card to existing note'));
+    return written || alreadyLinked;
+  } catch (error) {
+    console.error('[kanban] Could not link the new note', error);
+    return false;
+  }
 }
 
 export async function createNoteFromCard(
-  options: CreateNoteFromCardOptions
+  options: CreateNoteFromCardOptions | InlineNoteFromCardOptions
 ): Promise<NoteCreationResult> {
-  const { app, stateManager, boardModifiers, item } = options;
+  const { app, stateManager, item } = options;
+  const inline = 'inlineTitle' in options;
   const boardFile = stateManager.file;
   const targetFolder = resolveNewNoteFolder(app, stateManager);
+  const noteTitle = noteNameFromCardTitle(inline ? options.inlineTitle : item.data.titleRaw);
 
   const result = await runNoteCreation(
-    { id: item.id, titleRaw: item.data.titleRaw },
+    { id: item.id, titleRaw: item.data.titleRaw, noteTitle },
     {
       boardKey: boardFile?.path || '',
       now: (format) => moment().format(format),
@@ -76,26 +140,22 @@ export async function createNoteFromCard(
       },
       targetFolderPath: targetFolder?.path || '',
       fileExists: (path) => app.vault.getAbstractFileByPath(path) !== null,
-      createFile: async (path, content) => app.vault.create(path, content),
-      generateLink: (file) => app.fileManager.generateMarkdownLink(file as TFile, boardFile.path),
-      applyCardLink: (cardId, previousTitle, link) => {
-        const located = findCardById<Item>(
-          stateManager.state as unknown as Board,
-          cardId
-        );
-
-        if (!located) return false;
-
-        const nextTitleRaw = linkCardTitle(located.item.data.titleRaw, previousTitle, link);
-
-        if (!nextTitleRaw) return false;
-
-        const updated = stateManager.updateItemContent(located.item, nextTitleRaw);
-
-        boardModifiers.updateItem(located.path as Path, updated);
-
-        return true;
+      createFile: async (path, content) => {
+        if (inline && hasKanbanFrontmatter(content)) {
+          throw new Error(t('This template creates a Kanban board.'));
+        }
+        return app.vault.create(path, content);
       },
+      generateLink: (file) => app.fileManager.generateMarkdownLink(
+        file as TFile, boardFile.path, undefined, inline ? t('Card note') : undefined
+      ),
+      applyCardLink: (cardId, _previousTitle, link, file) => linkCreatedNote(
+        stateManager,
+        app,
+        cardId,
+        link,
+        file.path
+      ),
       notify: (message) => new Notice(message),
       messages: {
         busy: t('Creating a note from this card is already in progress'),
@@ -116,10 +176,16 @@ export async function createNoteFromCard(
     console.error(result.message);
   }
 
-  if (result.file) {
+  if (result.file && !inline) {
     const created = app.vault.getAbstractFileByPath(result.file.path);
 
-    if (created instanceof TFile) openCreatedFile(app, created);
+    if (created instanceof TFile) {
+      try {
+        await openCreatedFile(app, created, options.boardLeaf);
+      } catch {
+        new Notice(`${t('Could not load the note.')} ${created.path}`);
+      }
+    }
   }
 
   return result;

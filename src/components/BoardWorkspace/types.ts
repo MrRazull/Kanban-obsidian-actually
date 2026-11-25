@@ -42,6 +42,7 @@ export interface BoardWorkspaceController {
   readonly deferredCount: number;
   readonly hideDrafts: boolean;
   readonly isReordering: boolean;
+  readonly isExpanded: boolean;
   open(itemId: string, origin: HTMLElement): void;
   openCapturedDetails(itemId: string, detailsOnly: boolean): void;
   close(restoreFocus?: boolean): void;
@@ -59,6 +60,7 @@ export interface BoardWorkspaceController {
   moveAgenda(itemId: string, delta: -1 | 1): void;
   toggleHideDrafts(): void;
   toggleReordering(): void;
+  toggleExpanded(): void;
 }
 
 export interface BoardWorkspaceProps {

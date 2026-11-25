@@ -1419,54 +1419,47 @@ export default class KanbanPlugin extends Plugin {
         return true;
       },
       async createNoteFromCard(boardPath: string, itemId: string) {
-        const result = withItem(boardPath, itemId, async (ctx: any, found: any) => {
-          await createNoteFromCard({
+        const result = await withItem(boardPath, itemId, (ctx, found) =>
+          createNoteFromCard({
             app: plugin.app,
             stateManager: ctx.stateManager,
             boardModifiers: getBoardModifiers(ctx.view, ctx.stateManager),
             path: found.path as any,
             item: found.item,
-          });
-        });
+            boardLeaf: ctx.view.leaf,
+          })
+        );
 
-        if (result && (result as any).ok === false) return result;
-
-        await wait(700);
-
-        return { ok: true, summary: summary(boardPath) };
+        if (result.ok === false) return result;
+        const { status, file, link, message } = result;
+        return { ok: status === 'created', status, path: file?.path, link, message, summary: summary(boardPath) };
       },
       async linkCard(boardPath: string, itemId: string, targetPath: string, heading?: string) {
-        const result = withItem(boardPath, itemId, (ctx: any, found: any) =>
+        const result = await withItem(boardPath, itemId, (ctx) =>
           linkCardToNoteFile({
             stateManager: ctx.stateManager,
-            boardModifiers: getBoardModifiers(ctx.view, ctx.stateManager),
-            item: found.item,
+            cardId: itemId,
             targetPath,
             heading,
           })
         );
 
-        if (typeof result !== 'boolean') return result;
-
-        await wait(500);
-
-        return { ok: result, summary: summary(boardPath) };
+        if (result.ok === false) return result;
+        return { ok: result.status === 'linked', status: result.status, summary: summary(boardPath) };
       },
       async addDatedEntry(boardPath: string, itemId: string) {
-        const result = withItem(boardPath, itemId, async (ctx: any, found: any) => {
-          await addDatedEntryToLinkedNote({
+        const result = await withItem(boardPath, itemId, (ctx) =>
+          addDatedEntryToLinkedNote({
             app: plugin.app,
             stateManager: ctx.stateManager,
-            boardModifiers: getBoardModifiers(ctx.view, ctx.stateManager),
-            item: found.item,
-          });
-        });
+            cardId: itemId,
+            boardLeaf: ctx.view.leaf,
+          })
+        );
 
-        if (result && (result as any).ok === false) return result;
-
-        await wait(900);
-
-        return { ok: true, summary: summary(boardPath) };
+        if (result.ok === false) return result;
+        const { status, path, heading, link, reason } = result;
+        return { ok: status === 'added', status, path, heading, link, reason, summary: summary(boardPath) };
       },
       async archiveItem(boardPath: string, itemId: string) {
         const result = withItem(boardPath, itemId, (ctx: any, found: any) => {

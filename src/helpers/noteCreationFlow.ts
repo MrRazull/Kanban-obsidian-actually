@@ -11,12 +11,14 @@
  * Модуль не импортирует `obsidian` и тестируется в обычном Node.
  */
 import { findItemLocation } from './boardLookup';
+import { appendLinkToCardTitle } from './cardLinks';
 import { basenameOf, makeAvailableNotePath, stripMarkdownExtension } from './notePaths';
 import { hasTemplaterSyntax, renderTemplateVariables } from './templateVariables';
 
 export interface NoteCreationCard {
   id: string;
   titleRaw: string;
+  noteTitle?: string;
 }
 
 export interface NoteFileRef {
@@ -48,7 +50,7 @@ export interface NoteCreationPorts {
    * Пытается подставить ссылку в актуальную карточку. Возвращает false, если
    * карточка уже изменена/перемещена/исчезла — тогда файл остаётся как есть.
    */
-  applyCardLink: (cardId: string, previousTitle: string, link: string) => boolean;
+  applyCardLink: (cardId: string, previousTitle: string, link: string, file: NoteFileRef) => boolean | Promise<boolean>;
   notify: (message: string) => void;
   messages: NoteCreationMessages;
   fallbackTitle: string;
@@ -84,22 +86,34 @@ export function firstTitleLine(titleRaw: string): string {
 }
 
 /**
+ * Keep the task wording for the new note name while removing Tasks-only tail
+ * fields. The card itself is never rewritten through this helper.
+ */
+export function noteNameFromCardTitle(titleRaw: string): string {
+  let value = firstTitleLine(titleRaw);
+  value = value
+    .replace(/(?:^|\s)(?:🛫|➕|📅|📆|🗓|✅|❌|⏳|⌛)\s*\d{4}-\d{2}-\d{2}/gu, ' ')
+    .replace(/(?:^|\s)(?:🔺|⏫|🔼|🔽|⏬)\uFE0F?/gu, ' ')
+    .replace(/(?:^|\s)⛔\uFE0F?\s*(?:\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|[A-Za-z0-9_-]+)/gu, ' ')
+    .replace(/(?:^|\s)🆔\s*[A-Za-z0-9_-]+/gu, ' ')
+    .replace(/(?:^|\s)🔁\s+.+?(?=\s+(?:#[\p{L}\p{N}_/-]+|\^[\p{L}\p{N}_-]+|🛫|➕|📅|📆|🗓|✅|❌|⏳|⌛|⛔\uFE0F?|🆔|🔺|⏫|🔼|🔽|⏬)|$)/gu, ' ')
+    .replace(/(?:^|\s)#[\p{L}\p{N}_/-]+/gu, ' ')
+    .replace(/(?:^|\s)\^[\p{L}\p{N}_-]+(?=\s|$)/gu, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+  return value;
+}
+
+/**
  * Возвращает новый `titleRaw` или null, если заменять нечего: заголовок уже
  * изменился, поэтому более свежая правка пользователя сохраняется.
  */
 export function linkCardTitle(
   currentTitleRaw: string,
-  previousTitle: string,
+  _previousTitle: string,
   link: string
 ): string | null {
-  if (!previousTitle) return null;
-
-  const firstLine = (currentTitleRaw || '').split('\n')[0];
-  if (!firstLine.includes(previousTitle)) return null;
-
-  const next = currentTitleRaw.replace(previousTitle, link);
-
-  return next === currentTitleRaw ? null : next;
+  return appendLinkToCardTitle(currentTitleRaw || '', link);
 }
 
 /** Поиск карточки по актуальному id в текущем дереве доски. */
@@ -140,7 +154,7 @@ export async function runNoteCreation(
     }
 
     // 2. Путь выбирается в зафиксированной папке; существующий файл не трогаем.
-    const baseTitle = stripMarkdownExtension(previousTitle) || ports.fallbackTitle;
+    const baseTitle = stripMarkdownExtension(card.noteTitle ?? previousTitle) || ports.fallbackTitle;
 
     let created: NoteFileRef | null = null;
     let lastError: Error | null = null;
@@ -177,11 +191,11 @@ export async function runNoteCreation(
     // 3. Ссылка формируется для фактически созданного файла и применяется
     //    к карточке по актуальному id.
     const link = ports.generateLink(created);
-    const linked = ports.applyCardLink(card.id, previousTitle, link);
+    const linked = await ports.applyCardLink(card.id, previousTitle, link, created);
 
     if (!linked) {
-      // Файл не удаляем: пользователь получает путь для ручной привязки.
-      ports.notify(`${ports.messages.unlinked}${created.path}`);
+      // Файл не удаляем: передаём и путь, и готовую ссылку для ручной привязки.
+      ports.notify(`${ports.messages.unlinked}${created.path}\n${link}`);
     }
 
     return { status: linked ? 'created' : 'created-unlinked', file: created, link };

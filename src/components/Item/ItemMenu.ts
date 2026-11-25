@@ -92,6 +92,7 @@ export function useItemMenu({
                 boardModifiers,
                 path,
                 item,
+                boardLeaf: view.leaf,
               });
             });
         })
@@ -103,8 +104,8 @@ export function useItemMenu({
               startLinkCardToNote({
                 app: stateManager.app,
                 stateManager,
-                boardModifiers,
-                item,
+                cardId: item.id,
+                boardLeaf: view.leaf,
               });
             });
         })
@@ -116,8 +117,8 @@ export function useItemMenu({
               await addDatedEntryToLinkedNote({
                 app: stateManager.app,
                 stateManager,
-                boardModifiers,
-                item,
+                cardId: item.id,
+                boardLeaf: view.leaf,
               });
             });
         })
