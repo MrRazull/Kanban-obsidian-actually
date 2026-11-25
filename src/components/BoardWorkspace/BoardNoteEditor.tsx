@@ -1,9 +1,10 @@
 import { TFile } from 'obsidian';
-import type { ComponentChild } from 'preact';
+import { h } from 'preact';
 import { useContext, useEffect, useRef, useState } from 'preact/compat';
 
 import { workspaceNoteText } from '../../helpers/workspaceNotes';
 import type { WorkspaceNoteSnapshot } from '../../helpers/workspaceNotes';
+import { parseWorkspaceNotePreview } from '../../helpers/workspaceNotePreview';
 import { t } from '../../lang/helpers';
 import { KanbanContext } from '../context';
 
@@ -92,116 +93,36 @@ function draftStateLabel(state: BoardNoteDraftSummary['state']) {
 }
 
 function SafeMarkdownPreview({ markdown }: { markdown: string }) {
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
-  const blocks: ComponentChild[] = [];
-  let index = 0;
-
-  while (index < lines.length) {
-    const line = lines[index];
-    if (!line.trim()) {
-      index += 1;
-      continue;
-    }
-
-    const fence = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
-    if (fence) {
-      const marker = fence[1];
-      const codeLines: string[] = [];
-      index += 1;
-      while (index < lines.length && !new RegExp(`^\\s*${marker[0]}{${marker.length},}\\s*$`).test(lines[index])) {
-        codeLines.push(lines[index]);
-        index += 1;
-      }
-      if (index < lines.length) index += 1;
-      blocks.push(
-        <pre key={`code-${index}`}><code>{codeLines.join('\n')}</code></pre>
-      );
-      continue;
-    }
-
-    const heading = line.match(/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/);
-    if (heading) {
-      const level = heading[1].length;
-      const content = heading[2];
-      if (level === 1) blocks.push(<h1 key={`heading-${index}`}>{content}</h1>);
-      else if (level === 2) blocks.push(<h2 key={`heading-${index}`}>{content}</h2>);
-      else if (level === 3) blocks.push(<h3 key={`heading-${index}`}>{content}</h3>);
-      else if (level === 4) blocks.push(<h4 key={`heading-${index}`}>{content}</h4>);
-      else if (level === 5) blocks.push(<h5 key={`heading-${index}`}>{content}</h5>);
-      else blocks.push(<h6 key={`heading-${index}`}>{content}</h6>);
-      index += 1;
-      continue;
-    }
-
-    if (/^\s*(?:[-*_]\s*){3,}$/.test(line)) {
-      blocks.push(<hr key={`rule-${index}`} />);
-      index += 1;
-      continue;
-    }
-
-    const quote = line.match(/^\s*>\s?(.*)$/);
-    if (quote) {
-      const quoteLines: string[] = [];
-      while (index < lines.length) {
-        const match = lines[index].match(/^\s*>\s?(.*)$/);
-        if (!match) break;
-        quoteLines.push(match[1]);
-        index += 1;
-      }
-      blocks.push(<blockquote key={`quote-${index}`}><p>{quoteLines.join(' ')}</p></blockquote>);
-      continue;
-    }
-
-    const task = line.match(/^\s*([-*+])\s+\[([ xX])\]\s+(.*)$/);
-    if (task) {
-      const taskItems: ComponentChild[] = [];
-      while (index < lines.length) {
-        const match = lines[index].match(/^\s*([-*+])\s+\[([ xX])\]\s+(.*)$/);
-        if (!match) break;
-        taskItems.push(
-          <li key={`task-${index}`}>
-            <span className="kanban-plugin__workspace-note-preview-checkbox" aria-hidden="true">
-              {match[2].trim() ? '☑' : '☐'}
-            </span>{' '}{match[3]}
-          </li>
+  const blocks = parseWorkspaceNotePreview(markdown).map((block, index) => {
+    switch (block.kind) {
+      case 'heading':
+        return h(`h${block.level}`, { key: index }, block.text);
+      case 'rule':
+        return <hr key={index} />;
+      case 'code':
+        return <pre key={index}><code>{block.text}</code></pre>;
+      case 'quote':
+        return <blockquote key={index}><p>{block.text}</p></blockquote>;
+      case 'tasks':
+        return (
+          <ul className="kanban-plugin__workspace-note-preview-tasks" key={index}>
+            {block.items.map(({ checked, text: label }, itemIndex) => (
+              <li key={itemIndex}>
+                <span className="kanban-plugin__workspace-note-preview-checkbox" aria-hidden="true">
+                  {checked ? '☑' : '☐'}
+                </span>{' '}{label}
+              </li>
+            ))}
+          </ul>
         );
-        index += 1;
+      case 'list': {
+        const List = block.ordered ? 'ol' : 'ul';
+        return <List key={index}>{block.items.map((item, itemIndex) => <li key={itemIndex}>{item}</li>)}</List>;
       }
-      blocks.push(<ul className="kanban-plugin__workspace-note-preview-tasks" key={`tasks-${index}`}>{taskItems}</ul>);
-      continue;
+      case 'paragraph':
+        return <p key={index}>{block.text}</p>;
     }
-
-    const list = line.match(/^\s*(?:[-*+]\s+|\d+[.)]\s+)(.*)$/);
-    if (list) {
-      const ordered = /^\s*\d+[.)]\s+/.test(line);
-      const items: ComponentChild[] = [];
-      while (index < lines.length) {
-        const match = lines[index].match(/^\s*(?:[-*+]\s+|\d+[.)]\s+)(.*)$/);
-        if (!match || /^\s*[-*+]\s+\[[ xX]\]/.test(lines[index])) break;
-        items.push(<li key={`list-${index}`}>{match[1]}</li>);
-        index += 1;
-      }
-      blocks.push(ordered ? <ol key={`ol-${index}`}>{items}</ol> : <ul key={`ul-${index}`}>{items}</ul>);
-      continue;
-    }
-
-    const paragraph = [line];
-    index += 1;
-    while (index < lines.length) {
-      const next = lines[index];
-      if (
-        !next.trim() ||
-        /^\s*(?:`{3,}|~{3,})/.test(next) ||
-        /^\s*#{1,6}\s+/.test(next) ||
-        /^\s*>/.test(next) ||
-        /^\s*(?:[-*_]\s*){3,}$/.test(next) ||
-        /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(next)
-      ) break;
-      paragraph.push(next);
-      index += 1;
-    }
-    blocks.push(<p key={`paragraph-${index}`}>{paragraph.join(' ')}</p>);
-  }
+  });
 
   return <div className="kanban-plugin__workspace-note-safe-preview" dir="auto">{blocks}</div>;
 }
@@ -296,13 +217,9 @@ export function BoardNoteEditor({
   const isReconciling = draft?.textBeforeReconcile !== undefined && !!draft.snapshot && !conflict;
   const wouldReplaceLatest = isReconciling && hasUnsavedChanges && draft.text === draft.textBeforeReconcile;
   const isEditing = !!selectedChoice && !!draft?.editing;
-  const isPreviewVisible = !!selectedChoice && (isEditing ? editorMode === 'preview' : showQuickPreview);
-  const previewMarkdown = isEditing ? draft?.text : previewText;
-  const previewIsQuick = !isEditing;
-  const previewLines = previewMarkdown?.split(/\r?\n/) || [];
-  const renderedPreview = previewIsQuick && previewLines.length > 14
-    ? `${previewLines.slice(0, 14).join('\n')}\n…`
-    : previewMarkdown;
+  const quickLines = showQuickPreview && !isEditing ? previewText?.split(/\r?\n/, 15) : undefined;
+  const quickPreviewTruncated = !!quickLines && quickLines.length > 14;
+  const renderedPreview = quickPreviewTruncated ? `${quickLines.slice(0, 14).join('\n')}\n…` : previewText;
   const isCompared = !!conflict && comparedDraftKey === conflict.key;
   const saveDisabled = !draft?.snapshot || draft.loading || draft.saving || !!conflict;
   saveFromEditor.current = () => {
@@ -357,6 +274,11 @@ export function BoardNoteEditor({
     }
   };
 
+  const resumeDraft = (key: string) => {
+    setEditorMode('markdown');
+    onResumeDraft(key);
+  };
+
   return (
     <section
       className={`kanban-plugin__workspace-card-note${isExpanded ? ' is-expanded' : ''}`}
@@ -389,7 +311,10 @@ export function BoardNoteEditor({
                 type="button"
                 data-workspace-note-action="add-task"
                 disabled={draft?.loading || draft?.saving || draft?.status === 'orphaned'}
-                onClick={() => onAddTask(selectedChoice.path)}
+                onClick={() => {
+                  setEditorMode('markdown');
+                  onAddTask(selectedChoice.path);
+                }}
               >
                 {text('Add task')}
               </button>
@@ -437,23 +362,26 @@ export function BoardNoteEditor({
                 type="button"
                 data-workspace-note-action="edit"
                 disabled={draft?.loading || draft?.saving || draft?.status === 'orphaned'}
-                onClick={() => onEdit(selectedChoice.file, selectedChoice.path)}
+                onClick={() => {
+                  setEditorMode('markdown');
+                  onEdit(selectedChoice.file, selectedChoice.path);
+                }}
               >
                 {text('Edit')}
               </button>
             </div>
           )}
 
-          {isPreviewVisible && !isEditing && (
+          {showQuickPreview && !isEditing && (
             <div className="kanban-plugin__workspace-note-preview" data-workspace-note-preview>
-              {previewMarkdown === undefined && previewLoading ? (
+              {previewText === undefined && previewLoading ? (
                 <p role="status">{text('Loading note…')}</p>
-              ) : previewMarkdown === undefined ? (
+              ) : previewText === undefined ? (
                 <p>{text('Note preview is unavailable.')}</p>
               ) : (
                 <SafeMarkdownPreview markdown={renderedPreview || ''} />
               )}
-              {previewIsQuick && renderedPreview !== previewMarkdown && (
+              {quickPreviewTruncated && (
                 <small>{text('Preview shows the first 14 lines.')}</small>
               )}
             </div>
@@ -513,13 +441,11 @@ export function BoardNoteEditor({
                   }}
                 />
               </label>
-              <div
-                className="kanban-plugin__workspace-note-preview"
-                data-workspace-note-preview
-                hidden={editorMode !== 'preview'}
-              >
-                <SafeMarkdownPreview markdown={draft?.text || ''} />
-              </div>
+              {editorMode === 'preview' && (
+                <div className="kanban-plugin__workspace-note-preview" data-workspace-note-preview>
+                  <SafeMarkdownPreview markdown={draft?.text || ''} />
+                </div>
+              )}
 
               {isReconciling && draft.snapshot && (
                 <details className="kanban-plugin__workspace-note-merge-base" data-workspace-note-merge-base open>
@@ -632,7 +558,7 @@ export function BoardNoteEditor({
         </section>
       )}
 
-      <BoardNoteDraftList drafts={drafts} onResumeDraft={onResumeDraft} onCopyDraft={onCopyDraft} />
+      <BoardNoteDraftList drafts={drafts} onResumeDraft={resumeDraft} onCopyDraft={onCopyDraft} />
 
       {draft?.statusMessage && (
         <p

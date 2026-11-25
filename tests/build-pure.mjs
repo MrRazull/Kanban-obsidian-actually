@@ -25,6 +25,7 @@ const entries = {
   cardSource: 'src/helpers/cardSource.ts',
   cardLinks: 'src/helpers/cardLinks.ts',
   noteBlocks: 'src/helpers/noteBlocks.ts',
+  workspaceNotePreview: 'src/helpers/workspaceNotePreview.ts',
   entityClone: 'src/helpers/entityClone.ts',
   linkTargets: 'src/helpers/linkTargets.ts',
   promiseQueue: 'src/helpers/promiseQueue.ts',
