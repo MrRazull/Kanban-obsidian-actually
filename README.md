@@ -1,10 +1,10 @@
 # Obsidian Kanban
 
-Приватный форк Kanban с досками на Markdown. Руководство для версии **2.3.1** и Obsidian **1.15.1** или новее. [Журнал изменений](CHANGELOG.md) · [Справка оригинального плагина](https://publish.obsidian.md/kanban/) · [Исходный проект](https://github.com/mgmeyers/obsidian-kanban)
+Приватный форк Kanban с досками на Markdown. Руководство для версии **2.3.2** и Obsidian **1.15.1** или новее. [Журнал изменений](CHANGELOG.md) · [Справка оригинального плагина](https://publish.obsidian.md/kanban/) · [Исходный проект](https://github.com/mgmeyers/obsidian-kanban)
 
 ## Установка в Windows
 
-Запустите скачанный EXE. Если установщик найдёт одно хранилище, он сразу установит Kanban. Если вариантов несколько, выберите нужное. Путь можно вставить вручную. [Скачать Install-Kanban.exe](https://github.com/MrRazull/Kanban-obsidian-actually/releases/download/windows-installer-2.3.1/Install-Kanban.exe)
+Запустите скачанный EXE. Если установщик найдёт одно хранилище, он сразу установит Kanban. Если вариантов несколько, выберите нужное. Путь можно вставить вручную. [Скачать Install-Kanban.exe](https://github.com/MrRazull/Kanban-obsidian-actually/releases/download/windows-installer-2.3.2/Install-Kanban.exe)
 
 При первой установке включите **Kanban** в **Настройки → Сторонние плагины**. После обновления перезапустите Obsidian. Настройки и состояние включения сохраняются, заменённые файлы копируются в %LOCALAPPDATA%\Obsidian Plugin Backups.
 

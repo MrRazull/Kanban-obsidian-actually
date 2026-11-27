@@ -885,6 +885,12 @@ button.kanban-plugin__new-item-button {
   margin-inline: 0 3px;
 }
 
+/* Keep explicit per-tag colors and improve contrast for ordinary light-theme tags. */
+body.theme-light .kanban-plugin__item-title a.tag:not([style*='--tag-color']) {
+  color: #6841c1;
+  color: color-mix(in srgb, var(--tag-color, #6841c1) 72%, var(--text-normal, #202020));
+}
+
 .kanban-plugin__item-tag.is-search-match,
 .kanban-plugin__item-tags .kanban-plugin__item-tag.is-search-match {
   background-color: var(--text-highlight-bg);

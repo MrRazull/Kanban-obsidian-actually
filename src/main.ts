@@ -144,12 +144,18 @@ export default class KanbanPlugin extends Plugin {
 
   unload(): void {
     super.unload();
+    // Obsidian's unload() contract is synchronous (typings: `unload(): void`),
+    // so this transition to Markdown cannot be awaited here. Keep it
+    // fire-and-forget, but never let a rejection escape as an unhandled
+    // promise rejection on shutdown (R-K001, QA 2026-11-26).
     Promise.all(
       this.app.workspace.getLeavesOfType(kanbanViewType).map((leaf) => {
         this.kanbanFileModes[(leaf as any).id] = 'markdown';
         return this.setMarkdownView(leaf);
       })
-    );
+    ).catch((error) => {
+      console.error('[obsidian-kanban] deferred markdown transition failed during unload', error);
+    });
   }
 
   onunload() {

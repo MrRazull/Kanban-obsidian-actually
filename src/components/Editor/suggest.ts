@@ -14,6 +14,7 @@ import { buildTimeArray } from '../Item/helpers';
 import { c, escapeRegExpStr } from '../helpers';
 import { applyDate, constructDatePicker, toNextMonth, toPreviousMonth } from './datepicker';
 import { Instance } from './flatpickr/types/instance';
+import { shouldYieldToTasksCapture } from './tasksCommandPriority';
 
 export function matchTimeTrigger(timeTrigger: string, editor: Editor, cursor: EditorPosition) {
   const textCtx = (editor.getLine(cursor.line) || '').slice(0, cursor.ch);
@@ -82,13 +83,19 @@ export class DateSuggest extends EditorSuggest<[]> {
     this.scope.register([], 'ArrowUp', () => move('up'));
 
     this.scope.register([], 'Enter', () => {
-      const selectedDates = this.datepicker.selectedDates;
       const ctx = this.context;
+      const stateManager = this.stateManager;
+      const datepicker = this.datepicker;
+      if (!ctx?.file || !stateManager || !datepicker) {
+        this.close();
+        return false;
+      }
 
+      const selectedDates = datepicker.selectedDates;
       if (selectedDates.length) {
-        applyDate(ctx, this.stateManager, selectedDates[0]);
+        applyDate(ctx, stateManager, selectedDates[0]);
       } else {
-        applyDate(ctx, this.stateManager, new Date());
+        applyDate(ctx, stateManager, new Date());
       }
 
       this.close();
@@ -125,10 +132,16 @@ export class DateSuggest extends EditorSuggest<[]> {
   }
 
   onTrigger(cursor: EditorPosition, editor: Editor, file: TFile): EditorSuggestTriggerInfo | null {
+    if (!cursor || !editor || !file) return null;
+
+    if (shouldYieldToTasksCapture(this.app as any, editor, cursor)) return null;
+
     const stateManager = this.plugin.getStateManager(file);
     if (!stateManager) return null;
 
     const dateTrigger = stateManager.getSetting('date-trigger');
+    if (typeof dateTrigger !== 'string' || dateTrigger.length === 0) return null;
+
     const match = matchDateTrigger(dateTrigger, editor, cursor);
     if (!match) return null;
 
@@ -152,7 +165,7 @@ export class DateSuggest extends EditorSuggest<[]> {
 
 export class TimeSuggest extends EditorSuggest<string> {
   plugin: KanbanPlugin;
-  times: string[];
+  times: string[] | null = null;
 
   constructor(app: App, plugin: KanbanPlugin) {
     super(app);
@@ -160,13 +173,38 @@ export class TimeSuggest extends EditorSuggest<string> {
     this.plugin = plugin;
   }
 
-  onTrigger(cursor: EditorPosition, editor: Editor, file: TFile): EditorSuggestTriggerInfo {
+  onTrigger(
+    cursor: EditorPosition,
+    editor: Editor,
+    file: TFile
+  ): EditorSuggestTriggerInfo | null {
+    if (!cursor || !editor || !file) {
+      this.times = null;
+      return null;
+    }
+
+    if (shouldYieldToTasksCapture(this.app as any, editor, cursor)) {
+      this.times = null;
+      return null;
+    }
+
     const stateManager = this.plugin.getStateManager(file);
-    if (!stateManager) return null;
+    if (!stateManager) {
+      this.times = null;
+      return null;
+    }
 
     const timeTrigger = stateManager.getSetting('time-trigger');
+    if (typeof timeTrigger !== 'string' || timeTrigger.length === 0) {
+      this.times = null;
+      return null;
+    }
+
     const match = matchTimeTrigger(timeTrigger, editor, cursor);
-    if (!match) return null;
+    if (!match) {
+      this.times = null;
+      return null;
+    }
 
     this.times = buildTimeArray(stateManager);
 
@@ -181,6 +219,8 @@ export class TimeSuggest extends EditorSuggest<string> {
   }
 
   getSuggestions(context: EditorSuggestContext): string[] | Promise<string[]> {
+    if (!context?.file || !Array.isArray(this.times)) return [];
+
     const stateManager = this.plugin.getStateManager(context.file);
     if (!stateManager) return [];
 
@@ -199,10 +239,16 @@ export class TimeSuggest extends EditorSuggest<string> {
 
   selectSuggestion(value: string): void {
     const { context, plugin } = this;
-    const stateManager = plugin.getStateManager(context.file);
-    if (!stateManager) return;
+    if (!context?.file || !context.editor || !context.start || !context.end) {
+      this.close();
+      return;
+    }
 
-    const timeTrigger = stateManager.getSetting('time-trigger');
+    const timeTrigger = plugin.getStateManager(context.file)?.getSetting('time-trigger');
+    if (!timeTrigger) {
+      this.close();
+      return;
+    }
     const replacement = `${timeTrigger}{${value}} `;
 
     context.editor.replaceRange(replacement, context.start, context.end);
@@ -210,6 +256,7 @@ export class TimeSuggest extends EditorSuggest<string> {
       line: context.start.line,
       ch: context.start.ch + replacement.length,
     });
+    this.close();
     context.editor.focus();
   }
 
