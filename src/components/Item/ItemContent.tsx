@@ -14,7 +14,7 @@ import { useNestedEntityPath } from 'src/dnd/components/Droppable';
 import { getEntityFromPath } from 'src/dnd/util/data';
 import { Path } from 'src/dnd/types';
 import { collectDoneSymbols, isDoneSymbol } from 'src/helpers/taskStatus';
-import { getTaskStatusDone } from 'src/parsers/helpers/inlineMetadata';
+import { getTaskStatusDone, getTasksPluginSettings } from 'src/parsers/helpers/inlineMetadata';
 import { t } from 'src/lang/helpers';
 import {
   appendCardSource,
@@ -252,9 +252,9 @@ export const ItemContent = memo(function ItemContent({
         const currentItem = getEntityFromPath(stateManager.state, current.path) as Item;
         if (currentItem.id !== item.id || currentItem.data.titleRaw !== current.titleRaw) return;
 
-        const taskSettings = (stateManager.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings?.statusSettings ?? null;
+        const taskSettings = getTasksPluginSettings(stateManager.app)?.statusSettings ?? null;
         const doneSymbols = collectDoneSymbols(taskSettings);
-        const nextChar = isDoneSymbol(current.checkbox.checkChar, doneSymbols) ? ' ' : getTaskStatusDone();
+        const nextChar = isDoneSymbol(current.checkbox.checkChar, doneSymbols) ? ' ' : getTaskStatusDone(stateManager.app);
         const checked = toggleSubtaskLine(current.titleRaw, checkboxIndex, nextChar);
         if (checked === null) return;
 

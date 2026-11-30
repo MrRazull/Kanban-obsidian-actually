@@ -52,13 +52,13 @@ export function maybeCompleteForMove(
   // If neither the old or new lane set it complete, leave it alone
   if (!oldShouldComplete && !newShouldComplete) return { next: item };
 
-  const isComplete = item.data.checked && isTaskCheckCharDone(item.data.checkChar);
+  const isComplete = item.data.checked && isTaskCheckCharDone(item.data.checkChar, sourceStateManager.app);
 
   // If it already matches the new lane, leave it alone
   if (newShouldComplete === isComplete) return { next: item };
 
   if (newShouldComplete) {
-    item = update(item, { data: { checkChar: { $set: getTaskStatusPreDone() } } });
+    item = update(item, { data: { checkChar: { $set: getTaskStatusPreDone(destinationStateManager.app) } } });
   }
 
   const updates = toggleTask(item, destinationStateManager.file);
@@ -89,7 +89,7 @@ export function maybeCompleteForMove(
           $set: newShouldComplete,
         },
         checkChar: {
-          $set: newShouldComplete ? getTaskStatusDone() : ' ',
+          $set: newShouldComplete ? getTaskStatusDone(destinationStateManager.app) : ' ',
         },
       },
     }),

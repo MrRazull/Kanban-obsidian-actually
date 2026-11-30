@@ -1,5 +1,4 @@
 import EventEmitter from 'eventemitter3';
-import update from 'immutability-helper';
 import { buildSettingsPatch } from './helpers/settingsBlock';
 import {
   HoverParent,
@@ -17,6 +16,7 @@ import {
 
 import { KanbanFormat, KanbanSettings, KanbanViewSettings, SettingsModal } from './Settings';
 import { Kanban } from './components/Kanban';
+import { forgetBoardWorkspace } from './components/BoardWorkspace/useBoardWorkspace';
 import { BasicMarkdownRenderer } from './components/MarkdownRenderer/MarkdownRenderer';
 import { c } from './components/helpers';
 import { Board } from './components/types';
@@ -282,6 +282,7 @@ export class KanbanView extends TextFileView implements HoverParent {
 
   onunload(): void {
     this.finishCapturedCardReveal('superseded');
+    forgetBoardWorkspace(this);
     super.onunload();
 
     this.previewQueue.clear();

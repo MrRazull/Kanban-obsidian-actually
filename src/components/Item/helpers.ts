@@ -5,6 +5,7 @@ import { Path } from 'src/dnd/types';
 import { buildLinkToDailyNote } from 'src/helpers';
 import { appendCardTextBeforeSource } from 'src/helpers/cardSource';
 import { getTaskStatusDone, isTaskCheckCharDone } from 'src/parsers/helpers/inlineMetadata';
+import type { App } from 'obsidian';
 
 import { BoardModifiers } from '../../helpers/boardModifiers';
 import { getDefaultLocale } from '../Editor/datePickerLocale';
@@ -274,7 +275,7 @@ export function constructMenuTimePickerOnChange({
   };
 }
 
-export function getItemClassModifiers(item: Item) {
+export function getItemClassModifiers(item: Item, targetApp?: App) {
   const date = item.data.metadata.date;
   const classModifiers: string[] = [];
 
@@ -292,7 +293,7 @@ export function getItemClassModifiers(item: Item) {
     }
   }
 
-  if (item.data.checked && isTaskCheckCharDone(item.data.checkChar)) {
+  if (item.data.checked && isTaskCheckCharDone(item.data.checkChar, targetApp)) {
     classModifiers.push('is-complete');
   }
 

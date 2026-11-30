@@ -466,7 +466,9 @@ const en = {
   'Copy draft': 'Copy draft',
   'Draft copied to clipboard.': 'Draft copied to clipboard.',
   'Could not copy the draft.': 'Could not copy the draft.',
-  'Write summary to {path}': 'Write summary to {path}',
+  'Add summary to draft at {path}': 'Add summary to draft at {path}',
+  'Adding the summary opens an unsaved note draft. Save it from the note editor.':
+    'Adding the summary opens an unsaved note draft. Save it from the note editor.',
   'The original card or note is unavailable. Copy the draft to recover its text.':
     'The original card or note is unavailable. Copy the draft to recover its text.',
   'The note changed after this draft was opened.': 'The note changed after this draft was opened.',
@@ -504,6 +506,8 @@ const en = {
   'Note created: {path}': 'Note created: {path}',
   'This template creates a Kanban board.': 'This template creates a Kanban board.',
   'Discussion': 'Discussion',
+  'Agenda and discussion fields last only while this board tab is open. Save the meeting summary to a note or copy it.':
+    'Agenda and discussion fields last only while this board tab is open. Save the meeting summary to a note or copy it.',
   'Agenda': 'Agenda',
   'Board': 'Board',
   'Board workspace': 'Board workspace',
@@ -512,9 +516,22 @@ const en = {
   'Loading source': 'Loading source',
   'Source': 'Source',
   'Preview the Markdown, select it, then copy it manually.': 'Preview the Markdown, select it, then copy it manually.',
+  'Use Copy Markdown, or open the preview to select and copy it manually.':
+    'Use Copy Markdown, or open the preview to select and copy it manually.',
+  'The summary includes all decisions and next steps even when drafts are hidden in discussion. Use Copy Markdown, or open the preview to select and copy it manually.':
+    'The summary includes all decisions and next steps even when drafts are hidden in discussion. Use Copy Markdown, or open the preview to select and copy it manually.',
   'Markdown selected. Copy it manually.': 'Markdown selected. Copy it manually.',
   'Meeting summary Markdown': 'Meeting summary Markdown',
+  'Markdown preview': 'Markdown preview',
+  'Copy Markdown': 'Copy Markdown',
+  'Markdown copied to clipboard.': 'Markdown copied to clipboard.',
+  'Could not copy Markdown. The preview is selected; copy it manually.':
+    'Could not copy Markdown. The preview is selected; copy it manually.',
+  'Loading summary links…': 'Loading summary links…',
   'Add cards to the agenda from their details.': 'Add cards to the agenda from their details.',
+  'Add one card from its details, or select several cards on the board and add them to the agenda.':
+    'Add one card from its details, or select several cards on the board and add them to the agenda.',
+  'There are no topics in this meeting summary yet.': 'There are no topics in this meeting summary yet.',
   'Subtasks: {count}': 'Subtasks: {count}',
   'Hide agenda': 'Hide agenda',
   'Time': 'Time',

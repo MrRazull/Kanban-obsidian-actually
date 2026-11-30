@@ -25,6 +25,7 @@ import { matchesNamedCardView, resolveNamedCardViews } from 'src/helpers/namedCa
 import { findBlockTarget } from 'src/helpers/cardReveal';
 import type { BulkCardAction } from 'src/helpers/bulkCards';
 import { collectCancelledSymbols, collectDoneSymbols, getCheckCharKind } from 'src/helpers/taskStatus';
+import { getTasksPluginSettings } from 'src/parsers/helpers/inlineMetadata';
 import { t } from 'src/lang/helpers';
 import { readBoardCardMarkdown } from 'src/parsers/sourceDocument';
 import {
@@ -46,6 +47,7 @@ import { NamedCardViewsBar } from './NamedCardViews';
 import { BulkCardSelectionBar, countHiddenSelectedCardIds } from './BulkCardSelection';
 import { BoardColumnNavigation } from './BoardColumnNavigation';
 import { BoardWorkspace, useBoardWorkspace } from './BoardWorkspace';
+import { getCardTitleParts } from './BoardWorkspace/helpers';
 import {
   BulkCardSelectionContext,
   BulkCardSelectionContextProps,
@@ -56,6 +58,7 @@ import {
 } from './context';
 import { baseClassName, c, useSearchValue } from './helpers';
 import { DataTypes, Item } from './types';
+import { removeBlockId } from '../parsers/helpers/parser';
 
 const boardScrollTiggers = [DataTypes.Item, DataTypes.Lane];
 const boardAccepts = [DataTypes.Lane];
@@ -160,6 +163,11 @@ function getCSSClass(frontmatter: Record<string, any>): string[] {
   return classes;
 }
 
+function getAgendaTitleLine(item: Item): string {
+  const title = removeBlockId(getCardTitleParts(item.data.title).title).trim();
+  return title || removeBlockId(item.data.titleRaw.split(/\r?\n/, 1)[0]).trim();
+}
+
 export const Kanban = ({ view, stateManager }: KanbanProps) => {
   const boardData = stateManager.useState();
   const isAnythingDragging = useIsAnythingDragging();
@@ -168,7 +176,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   const configuredSwimlaneMode = normalizeSwimlaneMode(stateManager.useSetting('swimlane-group-by'));
   const boardStyle = normalizeBoardStyle(stateManager.useSetting('board-style'));
   const workflowUi = stateManager.useSetting('board-workflow-ui') === true;
-  const workspace = useBoardWorkspace(filePath, workflowUi);
+  const workspace = useBoardWorkspace(view, view.file, filePath, workflowUi);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const boardScrollRootRef = useRef<HTMLDivElement>(null);
@@ -289,6 +297,34 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
       }
     }
   }, [filePath, selectedCardIds, view]);
+
+  const selectedAgendaCandidates = useMemo(() => {
+    if (!workflowUi || !boardData || selectedCardIds.size === 0) return [];
+
+    const alreadyInAgenda = new Set(workspace.agenda.map((entry) => entry.itemId));
+    const candidates: { itemId: string; title: string; laneTitle: string }[] = [];
+    boardData.children.forEach((lane) => {
+      lane.children.forEach((item) => {
+        if (selectedCardIds.has(item.id) && !alreadyInAgenda.has(item.id)) {
+          candidates.push({ itemId: item.id, title: getAgendaTitleLine(item), laneTitle: lane.data.title });
+        }
+      });
+    });
+    return candidates;
+  }, [boardData, selectedCardIds, workflowUi, workspace.agenda]);
+
+  const addSelectedToAgenda = useCallback(() => {
+    if (!workflowUi || bulkActionBusy || selectedAgendaCandidates.length === 0) return;
+
+    workspace.addSelectedToAgendaAndOpenDiscussion(selectedAgendaCandidates);
+    changeBulkSelectionMode(false);
+  }, [
+    bulkActionBusy,
+    changeBulkSelectionMode,
+    selectedAgendaCandidates,
+    workflowUi,
+    workspace.addSelectedToAgendaAndOpenDiscussion,
+  ]);
 
   const onExpandFocusLane = useCallback((laneId: string) => {
     setFocusExpandedIds((prev) => (prev.includes(laneId) ? prev : [...prev, laneId]));
@@ -730,7 +766,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   // и памяти компонента — файл доски не читается и не пишется (D31, D41).
   const focusVisibility = useMemo(
     () => {
-      const taskSettings = (stateManager.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings?.statusSettings ?? null;
+      const taskSettings = getTasksPluginSettings(stateManager.app)?.statusSettings ?? null;
       const done = collectDoneSymbols(taskSettings);
       const cancelled = collectCancelledSymbols(taskSettings);
       const pinnedNames = new Set(Array.isArray(pinnedLaneNames) ? pinnedLaneNames.map(name => name.trim().toLocaleLowerCase()) : []);
@@ -777,9 +813,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   }, [view]);
 
   const cardFilterValue = useMemo<CardFilterContextProps>(() => {
-    const tasksSettings =
-      (stateManager.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings
-        ?.statusSettings ?? null;
+    const tasksSettings = getTasksPluginSettings(stateManager.app)?.statusSettings ?? null;
     const doneSymbols = collectDoneSymbols(tasksSettings);
     const cancelledSymbols = collectCancelledSymbols(tasksSettings);
     const todayISO = moment().format('YYYY-MM-DD');
@@ -998,9 +1032,11 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
                 hiddenSelectedCount={hiddenSelectedCount}
                 lanes={boardData.children}
                 busy={bulkActionBusy}
+                canAddToAgenda={workflowUi && selectedAgendaCandidates.length > 0}
                 onModeChange={changeBulkSelectionMode}
                 onClear={clearSelectedCards}
                 onAction={(action) => { void performBulkAction(action); }}
+                onAddToAgenda={addSelectedToAgenda}
               />
               {workflowUi && (
                 <button

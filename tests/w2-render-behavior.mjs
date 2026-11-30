@@ -71,6 +71,27 @@ test('overdue counter reads Tasks due date from raw card text', () => {
   assert.match(String(counter.props.children),/1/);
 });
 
+test('lane overdue count uses custom DONE settings from the registered Tasks EditorSuggestor', () => {
+  const f=fixture({'lane-overdue-counter':true});
+  f.stateManager.app={workspace:{editorSuggest:{suggests:[{settings:{
+    taskFormat:'tasksPluginEmoji',statusSettings:{coreStatuses:[{symbol:'D',type:'DONE'}],customStatuses:[]},
+  }}]}},plugins:{plugins:{'obsidian-tasks-plugin':{}}}};
+  const done=card('custom-done','Card 📅 2026-11-10');
+  done.data.checked=true;
+  done.data.checkChar='D';
+  const tree=components.LaneHeader({lane:lane('Work',[done]),laneIndex:0});
+  const counter=nodes(tree,n=>n.props?.className==='kanban-w2-overdue')[0];
+  assert.ok(counter,'the enabled counter remains rendered even when its count is zero');
+  assert.equal(counter.props['data-empty'],'true',
+    'custom DONE is not counted as overdue when settings are only on EditorSuggestor');
+
+  const open=card('custom-open','Card 📅 2026-11-10');
+  const openCounter=nodes(components.LaneHeader({lane:lane('Open',[open]),laneIndex:1}),
+    n=>n.props?.className==='kanban-w2-overdue')[0];
+  assert.equal(openCounter.props['data-empty'],undefined,'an overdue open task keeps a nonempty count');
+  assert.match(String(openCounter.props.children),/1/);
+});
+
 test('invalid calendar dates never count as overdue', () => {
   assert.equal(isOverdue('2026-02-31','2026-11-17'),false);
   assert.equal(isOverdue('2026-13-01','2027-01-01'),false);
@@ -177,6 +198,64 @@ test('bulk actions receive the explicit selection including hidden IDs', async (
   assert.deepEqual(call.action,{kind:'archive'});
 });
 
+test('bulk Add to agenda sends new selected cards once in board order and opens discussion', () => {
+  const f=fixture({'board-workflow-ui':true});
+  f.state.children=[
+    lane('Work',[card('second','Second title'),card('already','Already agenda'),card('first','First title')]),
+    lane('Later',[card('later','Later title')]),
+  ];
+  const calls=[];
+  let runtimeBulkCalls=0;
+  globalThis.__w2Workspace={
+    isOpen:false,view:'details',agendaCount:1,agenda:[{itemId:'already'}],
+    addSelectedToAgendaAndOpenDiscussion(items){
+      calls.push(items);
+      this.isOpen=true;
+      this.view='discussion';
+      return items.length;
+    },
+  };
+  f.view.plugin.runtime={bulk:async()=>{runtimeBulkCalls++;return true;}};
+  globalThis.__w2UseStateOverrides=Array(11).fill(undefined).concat(
+    true,new Set(['later','missing','already','first','second'])
+  );
+
+  const tree=components.Kanban(f);
+  const bar=nodes(tree,n=>n.type===components.BulkCardSelectionBar)[0];
+  assert.equal(bar.props.canAddToAgenda,true);
+  const renderedBar=components.BulkCardSelectionBar(bar.props);
+  const addButton=nodes(renderedBar,n=>n.type==='button' &&
+    n.props['data-workspace-action']==='add-selected-to-agenda')[0];
+  assert.ok(addButton,'bulk toolbar exposes a stable Add to agenda action');
+  addButton.props.onClick();
+
+  assert.equal(calls.length,1,'one toolbar action makes one controller call');
+  assert.deepEqual(calls[0].map(({itemId})=>itemId),['second','first','later']);
+  assert.deepEqual(calls[0].map(({title,laneTitle})=>[title,laneTitle]),[
+    ['Second title','Work'],['First title','Work'],['Later title','Later'],
+  ]);
+  assert.equal(globalThis.__w2Workspace.view,'discussion');
+  assert.equal(runtimeBulkCalls,0,'agenda selection does not call move/archive runtime actions');
+});
+
+test('bulk Add to agenda stays hidden when selected IDs are already queued or absent', () => {
+  const f=fixture({'board-workflow-ui':true});
+  f.state.children=[lane('Work',[card('already')])];
+  globalThis.__w2Workspace={
+    isOpen:false,view:'details',agendaCount:1,agenda:[{itemId:'already'}],
+    addSelectedToAgendaAndOpenDiscussion:()=>0,
+  };
+  globalThis.__w2UseStateOverrides=Array(11).fill(undefined).concat(
+    true,new Set(['already','missing'])
+  );
+
+  const tree=components.Kanban(f);
+  const bar=nodes(tree,n=>n.type===components.BulkCardSelectionBar)[0];
+  assert.equal(bar.props.canAddToAgenda,false);
+  const renderedBar=components.BulkCardSelectionBar(bar.props);
+  assert.equal(nodes(renderedBar,n=>n.props?.['data-workspace-action']==='add-selected-to-agenda').length,0);
+});
+
 test('bulk selection toolbar routes move/archive and clears only on request', () => {
   fixture();
   globalThis.__w2UseStateOverrides=['lane-2'];
@@ -270,6 +349,24 @@ test('named views filter active cards in memory and clear without deleting their
   assert.equal(layoutWrites,0);
 });
 
+test('status named view reads custom DONE from the registered Tasks EditorSuggestor', () => {
+  const f=fixture({'kanban-saved-views':[{id:'done',name:'Done',conditions:{status:'done'}}]});
+  f.stateManager.app={workspace:{editorSuggest:{suggests:[{settings:{
+    taskFormat:'tasksPluginEmoji',statusSettings:{coreStatuses:[{symbol:'D',type:'DONE'}],customStatuses:[]},
+  }}]}},plugins:{plugins:{'obsidian-tasks-plugin':{}}}};
+  const done=card('done','Custom completed');
+  done.data.checked=true;
+  done.data.checkChar='D';
+  const open=card('open','Still open');
+  f.state.children=[lane('Work',[done,open])];
+  globalThis.__w2UseStateOverrides=Array(8).fill(undefined).concat('done');
+
+  const context=nodes(components.Kanban(f),n=>n.type==='CardFilterContextProvider')[0].props.value;
+  assert.equal(context.matches(done),true);
+  assert.equal(context.matches(open),false);
+  assert.equal(context.visibleCards,1);
+});
+
 test('a newly opened board starts with all named views inactive', () => {
   const f=fixture({'kanban-saved-views':[{id:'work',name:'Work',conditions:{status:'open'}}]});
   const item=card('item');
@@ -336,9 +433,9 @@ test('checkbox examples inside fenced code do not count as subtasks', () => {
 
 test('subtask progress respects Tasks in-progress and custom done statuses', () => {
   const f=fixture({'subtask-display':{indicator:true}});
-  f.stateManager.app.plugins={plugins:{'obsidian-tasks-plugin':{settings:{statusSettings:{customStatuses:[
-    {symbol:'/',type:'IN_PROGRESS'},{symbol:'v',type:'DONE'},
-  ]}}}}};
+  f.stateManager.app={workspace:{editorSuggest:{suggests:[{settings:{taskFormat:'tasksPluginEmoji',statusSettings:{
+    customStatuses:[{symbol:'/',type:'IN_PROGRESS'},{symbol:'v',type:'DONE'}],
+  }}}]}},plugins:{plugins:{'obsidian-tasks-plugin':{}}}};
   const item=card('subtasks','Card\n- [/] Ongoing\n- [v] Done\n- [ ] Open');
   const result=JSON.stringify(expand(components.DraggableItem({item,itemIndex:0,isStatic:true})));
   assert.match(result,/1\/3/);

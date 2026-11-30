@@ -32,6 +32,7 @@ const entries = {
   util: 'src/helpers/util.ts',
   uiYield: 'src/helpers/uiYield.ts',
   taskStatus: 'src/helpers/taskStatus.ts',
+  tasksPluginSettings: 'src/helpers/tasksPluginSettings.ts',
   cardNavigation: 'src/helpers/cardNavigation.ts',
   cardFilters: 'src/helpers/cardFilters.ts',
   cardReveal: 'src/helpers/cardReveal.ts',
@@ -46,6 +47,7 @@ const entries = {
   laneVisibility: 'src/components/Lane/laneVisibility.ts',
   ScrollStateManager: 'src/dnd/managers/ScrollStateManager.ts',
   sourceDocument: 'src/parsers/sourceDocument.ts',
+  agendaOrder: 'src/components/BoardWorkspace/agendaOrder.ts',
 };
 
 await build({

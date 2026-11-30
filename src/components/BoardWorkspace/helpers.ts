@@ -108,9 +108,10 @@ export function buildMeetingSummary(
   const lines = [`# ${labels.title}`, ''];
 
   agenda.forEach((entry) => {
-    const reference = entry.sourceLink || entry.title || labels.sourceUnavailable;
+    const topicName = entry.title || labels.sourceUnavailable;
+    const sourceReference = entry.sourceLink ? ` · ${entry.sourceLink}` : '';
     const unavailable = entry.sourceLink ? '' : ` (${labels.sourceUnavailable})`;
-    lines.push(`- ${reference} — ${agendaStatusLabel(entry.status, labels)}${unavailable}`);
+    lines.push(`- ${topicName}${sourceReference} — ${agendaStatusLabel(entry.status, labels)}${unavailable}`);
 
     if (entry.decision) {
       lines.push(`  - ${labels.decision}: ${formatDraft(entry.decision)}`);

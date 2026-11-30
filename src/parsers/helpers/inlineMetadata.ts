@@ -49,10 +49,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 import { TFile } from 'obsidian';
+import type { App } from 'obsidian';
 import { RRule } from 'rrule';
 import { Item } from 'src/components/types';
 import { t } from 'src/lang/helpers';
 import { collectDoneSymbols, isDoneSymbol } from 'src/helpers/taskStatus';
+import { resolveTasksPluginSettings } from 'src/helpers/tasksPluginSettings';
 
 export enum Priority {
   Highest = '0',
@@ -177,14 +179,12 @@ export function getTasksPlugin() {
   return (app as any).plugins.plugins['obsidian-tasks-plugin'];
 }
 
-function getTasksPluginSettings() {
-  return (app as any).workspace.editorSuggest.suggests.find(
-    (s: any) => s.settings && s.settings.taskFormat
-  )?.settings;
+export function getTasksPluginSettings(targetApp: App = app): any | null {
+  return resolveTasksPluginSettings(targetApp);
 }
 
-export function getTaskStatusDone(): string {
-  const settings = getTasksPluginSettings();
+export function getTaskStatusDone(targetApp: App = app): string {
+  const settings = getTasksPluginSettings(targetApp);
   const statuses = settings?.statusSettings;
   if (!statuses) return 'x';
 
@@ -200,21 +200,21 @@ export function getTaskStatusDone(): string {
  * для отметки нового завершения; для проверки существующей карточки берём все
  * зарегистрированные DONE-символы схемы Tasks.
  */
-export function getTaskDoneSymbols(): string[] {
-  return collectDoneSymbols(getTasksPluginSettings()?.statusSettings);
+export function getTaskDoneSymbols(targetApp: App = app): string[] {
+  return collectDoneSymbols(getTasksPluginSettings(targetApp)?.statusSettings);
 }
 
 /** Единый predicate «карточка уже завершена» для архивации, сортировки и переноса. */
-export function isTaskCheckCharDone(checkChar: string | undefined | null): boolean {
-  return isDoneSymbol(checkChar, getTaskDoneSymbols());
+export function isTaskCheckCharDone(checkChar: string | undefined | null, targetApp: App = app): boolean {
+  return isDoneSymbol(checkChar, getTaskDoneSymbols(targetApp));
 }
 
-export function getTaskStatusPreDone(): string {
-  const settings = getTasksPluginSettings();
+export function getTaskStatusPreDone(targetApp: App = app): string {
+  const settings = getTasksPluginSettings(targetApp);
   const statuses = settings?.statusSettings;
   if (!statuses) return ' ';
 
-  const done = getTaskStatusDone();
+  const done = getTaskStatusDone(targetApp);
 
   let preDone = statuses.coreStatuses?.find((s: any) => s.nextStatusSymbol === done);
   if (!preDone) preDone = statuses.customStatuses?.find((s: any) => s.nextStatusSymbol === done);

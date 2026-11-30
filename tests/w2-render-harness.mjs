@@ -28,8 +28,12 @@ export async function loadComponents(root = process.env.W2_SOURCE_ROOT || proces
     '../helpers/boardModifiers': `export const getBoardModifiers=()=>({});`,
     '../parsers/common': `export const frontmatterKey='kanban-plugin';`,
     'src/parsers/common': `export const frontmatterKey='kanban-plugin';`,
-    'src/parsers/helpers/inlineMetadata': `export const getTaskStatusDone=()=> 'x'; export const toggleTask=(...args)=>globalThis.__w2ToggleTask?.(...args) ?? null;`,
+    'src/parsers/helpers/inlineMetadata': `
+      export {resolveTasksPluginSettings as getTasksPluginSettings} from 'src/helpers/tasksPluginSettings';
+      export const getTaskStatusDone=()=> 'x';
+      export const toggleTask=(...args)=>globalThis.__w2ToggleTask?.(...args) ?? null;`,
     'src/parsers/helpers/parser': `export const parseLaneTitle=title=>({title});`,
+    '../parsers/helpers/parser': `export const removeBlockId=value=>value;`,
     './LaneMenu': `export const ConfirmAction='ConfirmAction', useSettingsMenu=()=>({settingsMenu:{},confirmAction:null,setConfirmAction:()=>{}});`,
     './LaneSettings': `export const LaneSettings='LaneSettings';`,
     './LaneTitle': `export const LaneLimitCounter='LaneLimitCounter',LaneTitle='LaneTitle';`,
@@ -40,7 +44,9 @@ export async function loadComponents(root = process.env.W2_SOURCE_ROOT || proces
     './Lane/LaneForm': `export const LaneForm='LaneForm';`,
     './NamedCardViews': `export const NamedCardViewsBar='NamedCardViewsBar';`,
     './BoardWorkspace': `export const BoardWorkspace='BoardWorkspace';
-      export const useBoardWorkspace=()=>({isOpen:false,view:'details',agendaCount:0,open(){},openDiscussion(){}});`,
+      export const useBoardWorkspace=()=>globalThis.__w2Workspace || ({isOpen:false,view:'details',agenda:[],agendaCount:0,
+        open(){},openDiscussion(){},addSelectedToAgendaAndOpenDiscussion:items=>items.length});`,
+    './BoardWorkspace/helpers': `export const getCardTitleParts=title=>({title:title.split(/\\r?\\n/)[0],description:''});`,
     'src/parsers/sourceDocument': `export const readBoardCardMarkdown=()=>null;`,
     '../Item/ItemForm': `export const ItemForm='ItemForm';`,
     './ItemCheckbox': `export const ItemCheckbox='ItemCheckbox';`,
@@ -80,7 +86,7 @@ export async function loadComponents(root = process.env.W2_SOURCE_ROOT || proces
         if (args.path in stubs) return {path:args.path,namespace:'view-test'};
         if (args.path.startsWith('src/')) return {path:path.join(sourceRoot,args.path+'.ts')};
       });
-      b.onLoad({filter:/.*/,namespace:'view-test'},args=>({loader:'js',contents:
+      b.onLoad({filter:/.*/,namespace:'view-test'},args=>({loader:'js',resolveDir:sourceRoot,contents:
         args.path==='contexts'?contextStub:args.path==='component-helpers'?helpersStub:
         args.path==='translations'?`export const t=s=> s;`:stubs[args.path]}));
     }}]});
@@ -97,7 +103,8 @@ export function fixture(settings = {}) {
     useViewState:key=>key==='list-collapse'?[]:'board',getCardFilter:()=>({preset:'none'})};
   const stateManager = {file:{path:'synthetic.md'},app:{},useSetting:key=>settings[key],
     getSetting:key=>settings[key],getGlobalSetting:key=>settings[key],state,useState:()=>state,hasError:()=>false};
-  globalThis.__w2Contexts={KanbanContext:{view,stateManager,boardModifiers:{}},
+  globalThis.__w2Workspace=null;
+  globalThis.__w2Contexts={KanbanContext:{view,stateManager,boardModifiers:{},workflowUi:settings['board-workflow-ui']===true},
     SearchContext:{query:'',items:new Set(),lanes:new Set()},CardFilterContext:null,
     BulkCardSelectionContext:null,
     DndManagerContext:{dragManager:{emitter:{on(){},off(){}}}}};

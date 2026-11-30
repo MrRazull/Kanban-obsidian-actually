@@ -830,6 +830,11 @@
   gap: 0.25rem;
 }
 
+.kanban-plugin__workspace-session-hint {
+  flex: 1 0 100%;
+  margin: 0;
+}
+
 .kanban-plugin__workspace-deferred-count {
   margin-inline-start: 0.25rem;
   color: var(--text-muted);
@@ -1060,6 +1065,77 @@
 
 .kanban-plugin__workspace-summary-head h3 {
   font-size: var(--h3-size);
+}
+
+.kanban-plugin__workspace-summary-list {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0.8rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kanban-plugin__workspace-summary-list > li {
+  min-width: 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.kanban-plugin__workspace-summary-entry-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.kanban-plugin__workspace-summary-entry-head h3 {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--h3-size);
+}
+
+.kanban-plugin__workspace-summary-status {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.kanban-plugin__workspace-summary-source {
+  margin: 0.3rem 0 0.55rem;
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-summary-source .markdown-preview-view {
+  padding: 0;
+  background: transparent;
+}
+
+.kanban-plugin__workspace-summary-source .markdown-preview-view > :first-child,
+.kanban-plugin__workspace-summary-source .markdown-preview-view > :last-child {
+  margin-block: 0;
+}
+
+.kanban-plugin__workspace-summary-draft {
+  margin-top: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-summary-draft p {
+  margin: 0.15rem 0 0;
+  white-space: pre-wrap;
+}
+
+.kanban-plugin__workspace-summary-markdown {
+  margin: 0.75rem 0;
+}
+
+.kanban-plugin__workspace-summary-markdown > summary {
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: var(--font-ui-small);
 }
 
 .kanban-plugin__workspace-hint,

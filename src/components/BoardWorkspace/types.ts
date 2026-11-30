@@ -51,6 +51,9 @@ export interface BoardWorkspaceController {
   showSummary(): void;
   backToDiscussion(): void;
   addToAgenda(itemId: string, title: string, laneTitle: string): void;
+  addSelectedToAgendaAndOpenDiscussion(
+    items: readonly Pick<BoardAgendaItem, 'itemId' | 'title' | 'laneTitle'>[]
+  ): number;
   removeFromAgenda(itemId: string): void;
   updateAgendaSnapshot(itemId: string, title: string, laneTitle: string): void;
   setTopic(itemId: string): void;

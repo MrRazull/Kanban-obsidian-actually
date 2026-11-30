@@ -16,6 +16,7 @@ import { getAdjacentCardIndex, shouldHandleCardArrow } from 'src/helpers/cardNav
 import { frontmatterKey } from 'src/parsers/common';
 import { t } from 'src/lang/helpers';
 import { collectDoneSymbols, isDoneSymbol } from 'src/helpers/taskStatus';
+import { getTasksPluginSettings } from 'src/parsers/helpers/inlineMetadata';
 
 import { BulkCardSelectionControl } from '../BulkCardSelection';
 import { Icon } from '../Icon/Icon';
@@ -68,7 +69,7 @@ const ItemInner = memo(function ItemInner({
   const priorityClass = priorityLevel ? `kanban-w2-priority-p${priorityLevel}` : null;
 
   const subtaskDoneSymbols = subtaskDisplay.indicator
-    ? collectDoneSymbols((stateManager.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings?.statusSettings ?? null)
+    ? collectDoneSymbols(getTasksPluginSettings(stateManager.app)?.statusSettings ?? null)
     : [];
   const subtaskProgress = subtaskDisplay.indicator
     ? describeSubtasks(item.data.titleRaw, char => isDoneSymbol(char, subtaskDoneSymbols))
@@ -199,13 +200,14 @@ export const DraggableItem = memo(function DraggableItem(props: DraggableItemPro
   const elementRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const search = useContext(SearchContext);
+  const { stateManager } = useContext(KanbanContext);
 
   const { itemIndex, ...innerProps } = props;
 
   const bindHandle = useDragHandle(measureRef, measureRef);
 
   const isMatch = search?.query ? innerProps.item.data.titleSearch.includes(search.query) : false;
-  const classModifiers: string[] = getItemClassModifiers(innerProps.item);
+  const classModifiers: string[] = getItemClassModifiers(innerProps.item, stateManager.app);
 
   // B6.5 шаг 4b: ↑/↓ переводят фокус между карточками внутри своей колонки.
   // Логика «наше ли это событие» и «какой индекс следующий» — чистая, в

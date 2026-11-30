@@ -57,7 +57,7 @@ export function DragDropApp({ win, plugin }: { win: Window; plugin: KanbanPlugin
             const isComplete = !!destinationParent?.data?.shouldMarkItemsComplete;
 
             if (isComplete) {
-              item = update(item, { data: { checkChar: { $set: getTaskStatusPreDone() } } });
+              item = update(item, { data: { checkChar: { $set: getTaskStatusPreDone(stateManager.app) } } });
               const updates = toggleTask(item, stateManager.file);
               if (updates) {
                 const [itemStrings, checkChars, thisIndex] = updates;
@@ -74,7 +74,7 @@ export function DragDropApp({ win, plugin }: { win: Window; plugin: KanbanPlugin
                 },
                 checkChar: {
                   $set: destinationParent?.data?.shouldMarkItemsComplete
-                    ? getTaskStatusDone()
+                    ? getTaskStatusDone(stateManager.app)
                     : ' ',
                 },
               },

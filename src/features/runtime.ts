@@ -6,6 +6,7 @@ import type { Board,Item } from '../components/types';
 import { generateInstanceId } from '../components/helpers';
 import { hasFrontmatterKey } from '../helpers';
 import { appendAndLimitArchive, countArchiveTrim } from '../helpers/archiveLimit';
+import { getTasksPluginSettings } from '../parsers/helpers/inlineMetadata';
 import { appendCardSource, getCardSource, parseCardSourceLink } from '../helpers/cardSource';
 import { splitLinkTarget } from '../helpers/linkTargets';
 import { collectDoneSymbols, collectCancelledSymbols, getCheckCharKind, isDoneSymbol } from '../helpers/taskStatus';
@@ -262,7 +263,7 @@ export class KanbanRuntime {
     // Metadata may be temporarily absent just after vault.process.
     if(!file||(!hasFrontmatterKey(file)&&!manager?.state?.data?.frontmatter?.['kanban-plugin']))throw new Error('Откройте Kanban-доску.');return file;
   }
-  private taskSettings(){return (this.plugin.app as any).plugins?.plugins?.['obsidian-tasks-plugin']?.settings?.statusSettings;}
+  private taskSettings(){return getTasksPluginSettings(this.plugin.app)?.statusSettings;}
   async cards():Promise<AnalysisCard[]>{
     const files=this.boardFiles(),byPath=new Map(files.map(file=>[file.path,file]));
     const paths=files.map(file=>file.path);

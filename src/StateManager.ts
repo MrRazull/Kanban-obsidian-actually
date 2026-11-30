@@ -28,6 +28,7 @@ import { buildSettingsPatch, decideSettingsWrite } from './helpers/settingsBlock
 import { t } from './lang/helpers';
 import { withCreationDate } from './features/cardTemplates';
 import { getBoardWriteQueueState } from './helpers/boardWriteQueue';
+import { appendAndLimitArchive } from './helpers/archiveLimit';
 
 /**
  * W2-A: ключ-аварийный выключатель точечной записи настроек (D36, §1 контракта).
@@ -938,34 +939,15 @@ export class StateManager {
     }
   }
 
-  async archiveCompletedCards() {
+  archiveCompletedCards() {
     const board = this.state;
 
     const archived: Item[] = [];
-    const shouldAppendArchiveDate = !!this.getSetting('archive-with-date');
-    const archiveDateSeparator = this.getSetting('archive-date-separator');
-    const archiveDateFormat = this.getSetting('archive-date-format');
-    const archiveDateAfterTitle = this.getSetting('append-archive-date');
-
-    const appendArchiveDate = (item: Item) => {
-      const newTitle = [moment().format(archiveDateFormat)];
-
-      if (archiveDateSeparator) newTitle.push(archiveDateSeparator);
-
-      newTitle.push(item.data.titleRaw);
-
-      if (archiveDateAfterTitle) newTitle.reverse();
-
-      const titleRaw = newTitle.join(' ');
-
-      return this.parser.updateItemContent(item, titleRaw);
-    };
-
     const lanes = board.children.map((lane) => {
       return update(lane, {
         children: {
           $set: lane.children.filter((item) => {
-            const isComplete = item.data.checked && isTaskCheckCharDone(item.data.checkChar);
+            const isComplete = item.data.checked && isTaskCheckCharDone(item.data.checkChar, this.app);
             if (lane.data.shouldMarkItemsComplete || isComplete) {
               archived.push(item);
             }
@@ -976,7 +958,33 @@ export class StateManager {
       });
     });
 
+    // A no-op must not trim an older archive just because its configured limit
+    // changed. Keep archive policy tied to an explicit archive action.
+    if (archived.length === 0) return;
+
     try {
+      const shouldAppendArchiveDate = !!this.getSetting('archive-with-date');
+      const archiveDateSeparator = this.getSetting('archive-date-separator');
+      const archiveDateFormat = this.getSetting('archive-date-format');
+      const archiveDateAfterTitle = this.getSetting('append-archive-date');
+      const appendArchiveDate = (item: Item) => {
+        const newTitle = [moment().format(archiveDateFormat)];
+
+        if (archiveDateSeparator) newTitle.push(archiveDateSeparator);
+
+        newTitle.push(item.data.titleRaw);
+
+        if (archiveDateAfterTitle) newTitle.reverse();
+
+        return this.parser.updateItemContent(item, newTitle.join(' '));
+      };
+      const incoming = shouldAppendArchiveDate ? archived.map(appendArchiveDate) : archived;
+      const archive = appendAndLimitArchive(
+        board.data.archive,
+        incoming,
+        this.getSetting('max-archive-size')
+      );
+
       this.setState(
         update(board, {
           children: {
@@ -984,9 +992,7 @@ export class StateManager {
           },
           data: {
             archive: {
-              $push: shouldAppendArchiveDate
-                ? await Promise.all(archived.map((item) => appendArchiveDate(item)))
-                : archived,
+              $set: archive,
             },
           },
         }),

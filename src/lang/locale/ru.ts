@@ -451,7 +451,9 @@ const lang: Partial<Lang> = {
   'Copy draft': 'Скопировать черновик',
   'Draft copied to clipboard.': 'Черновик скопирован в буфер обмена.',
   'Could not copy the draft.': 'Не удалось скопировать черновик.',
-  'Write summary to {path}': 'Записать итог в {path}',
+  'Add summary to draft at {path}': 'Добавить итог в черновик заметки: {path}',
+  'Adding the summary opens an unsaved note draft. Save it from the note editor.':
+    'Итог попадёт в черновик заметки. Сохраните его из редактора заметки.',
   'The original card or note is unavailable. Copy the draft to recover its text.':
     'Исходная карточка или заметка недоступна. Скопируйте черновик, чтобы сохранить текст.',
   'The note changed after this draft was opened.': 'Заметка изменилась после открытия черновика.',
@@ -489,6 +491,8 @@ const lang: Partial<Lang> = {
   'Note created: {path}': 'Заметка создана в {path}',
   'This template creates a Kanban board.': 'Выбранный шаблон создаёт доску Kanban. Выберите шаблон обычной заметки.',
   'Discussion': 'Обсуждение',
+  'Agenda and discussion fields last only while this board tab is open. Save the meeting summary to a note or copy it.':
+    'Повестка и поля обсуждения хранятся, пока открыта эта вкладка доски. Сохраните итог встречи в заметке или скопируйте его.',
   'Agenda': 'Повестка',
   'Board': 'Доска',
   'Board workspace': 'Рабочая область доски',
@@ -497,9 +501,22 @@ const lang: Partial<Lang> = {
   'Loading source': 'Загрузка исходника',
   'Source': 'Источник',
   'Preview the Markdown, select it, then copy it manually.': 'Просмотрите Markdown, выделите и скопируйте его.',
+  'Use Copy Markdown, or open the preview to select and copy it manually.':
+    'Нажмите «Скопировать Markdown» или откройте предпросмотр, чтобы выделить текст и скопировать вручную.',
+  'The summary includes all decisions and next steps even when drafts are hidden in discussion. Use Copy Markdown, or open the preview to select and copy it manually.':
+    'Итог включает все решения и следующие шаги, даже если черновики скрыты в обсуждении. Нажмите «Скопировать Markdown» или откройте предпросмотр, чтобы выделить текст и скопировать вручную.',
   'Markdown selected. Copy it manually.': 'Markdown выделен. Скопируйте его вручную.',
   'Meeting summary Markdown': 'Markdown итога встречи',
+  'Markdown preview': 'Предпросмотр Markdown',
+  'Copy Markdown': 'Скопировать Markdown',
+  'Markdown copied to clipboard.': 'Markdown скопирован в буфер обмена.',
+  'Could not copy Markdown. The preview is selected; copy it manually.':
+    'Не удалось скопировать Markdown. Предпросмотр выделен; скопируйте его вручную.',
+  'Loading summary links…': 'Загружаю ссылки итога…',
   'Add cards to the agenda from their details.': 'Добавьте карточки в повестку из панели деталей.',
+  'Add one card from its details, or select several cards on the board and add them to the agenda.':
+    'Добавьте карточку из панели деталей или выберите несколько карточек на доске и добавьте их в повестку.',
+  'There are no topics in this meeting summary yet.': 'В повестке пока нет тем.',
   'Subtasks: {count}': 'Подзадачи: {count}',
   'Hide agenda': 'Скрыть повестку',
   'Time': 'Время',

@@ -16,6 +16,7 @@ import {
 import type { WorkspaceNoteSnapshot } from '../../helpers/workspaceNotes';
 import { collectCancelledSymbols, collectDoneSymbols, getCheckCharKind } from '../../helpers/taskStatus';
 import { t } from '../../lang/helpers';
+import { getTasksPluginSettings } from '../../parsers/helpers/inlineMetadata';
 import { removeBlockId } from '../../parsers/helpers/parser';
 import { BoardNoteDraftList, BoardNoteEditor } from './BoardNoteEditor';
 import type { BoardNoteConflict, BoardNoteDraft, BoardNoteDraftSummary, BoardNoteFileChoice, BoardNoteStatus } from './BoardNoteEditor';
@@ -93,7 +94,11 @@ function linklessTitle(titleRaw: string): string {
 
 function appendBlockToDraft(current: string, block: string): string {
   const content = block.trim();
-  if (!content || current.endsWith(content)) return current;
+  if (!content) return current;
+
+  const normalizedCurrent = current.replace(/\r\n?/g, '\n');
+  const normalizedContent = content.replace(/\r\n?/g, '\n');
+  if (`\n${normalizedCurrent}\n`.includes(`\n${normalizedContent}\n`)) return current;
   if (!current) return content;
   const separator = current.endsWith('\n\n') ? '' : current.endsWith('\n') ? '\n' : '\n\n';
   return `${current}${separator}${content}`;
@@ -336,12 +341,15 @@ export function BoardWorkspace({
   const sourceBoardPathRef = useRef(workspace.boardPath);
   const sourceRequests = useRef(new Map<string, SourceRequest>());
   const sourceRequestSequence = useRef(0);
+  const summaryLoadRequestRef = useRef(0);
+  const [summaryLoadedContextKey, setSummaryLoadedContextKey] = useState('');
   sourceBoardPathRef.current = workspace.boardPath;
   const boardFile = stateManager.file;
   const noteDraftBoardRef = useRef(boardFile);
   const paneRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const summaryTextRef = useRef<HTMLTextAreaElement>(null);
+  const summaryMarkdownDetailsRef = useRef<HTMLDetailsElement>(null);
   const [summarySelectionMessage, setSummarySelectionMessage] = useState('');
   const [workspaceNoteDraftRevision, setWorkspaceNoteDraftRevision] = useState(0);
   const [workspaceNoteSelections, setWorkspaceNoteSelections] = useState<Record<string, TFile | undefined>>({});
@@ -354,6 +362,23 @@ export function BoardWorkspace({
   const itemsById = useMemo(() => new Map(items.map((entry) => [entry.item.id, entry])), [items]);
   const itemsByIdRef = useRef(itemsById);
   itemsByIdRef.current = itemsById;
+  const summaryItemIdsRef = useRef({ items: new WeakMap<Item, number>(), nextId: 0 });
+  const summaryAgendaItemIds = workspace.agenda.map((entry) => entry.itemId);
+  const summaryContextKey = JSON.stringify([
+    workspace.boardPath,
+    summaryAgendaItemIds.map((itemId) => {
+      const item = itemsById.get(itemId)?.item;
+      if (!item) return [itemId, null];
+      let identity = summaryItemIdsRef.current.items.get(item);
+      if (identity === undefined) {
+        identity = ++summaryItemIdsRef.current.nextId;
+        summaryItemIdsRef.current.items.set(item, identity);
+      }
+      return [itemId, identity];
+    }),
+  ]);
+  const summaryLinksPending = workspace.isOpen && workspace.view === 'summary' &&
+    summaryLoadedContextKey !== summaryContextKey;
   const workspaceNoteDraftRecords = useMemo(
     () => getWorkspaceNoteDrafts(view.app, boardFile),
     [view.app, boardFile, workspaceNoteDraftRevision]
@@ -444,7 +469,7 @@ export function BoardWorkspace({
   const topicTitle = topicItem ? itemTextParts(topicItem) : null;
   const activeSourceCandidate = workspace.activeItemId ? sourceStates.get(workspace.activeItemId) : undefined;
   const activeSource = activeSourceCandidate?.item === activeItem ? activeSourceCandidate : undefined;
-  const topicTaskStatusSettings = (view.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings?.statusSettings;
+  const topicTaskStatusSettings = getTasksPluginSettings(view.app)?.statusSettings;
   const doneSymbols = collectDoneSymbols(topicTaskStatusSettings);
   const cancelledSymbols = collectCancelledSymbols(topicTaskStatusSettings);
   const dateFormat = stateManager.getSetting('date-format') as string;
@@ -574,6 +599,28 @@ export function BoardWorkspace({
     sourceRequests.current.set(requestKey, { boardPath, item, token, promise: request });
     return request;
   }, [getSource, itemsById, setSourceStates, sourceStates, workspace.boardPath]);
+
+  const loadSourceRef = useRef(loadSource);
+  loadSourceRef.current = loadSource;
+  useEffect(() => {
+    if (!workspace.isOpen || workspace.view !== 'summary') {
+      setSummaryLoadedContextKey('');
+      return undefined;
+    }
+
+    const requestId = ++summaryLoadRequestRef.current;
+    const contextKey = summaryContextKey;
+    const sourceReads = summaryAgendaItemIds.map((itemId) =>
+      Promise.resolve()
+        .then(() => loadSourceRef.current(itemId))
+        .then(() => undefined, () => undefined)
+    );
+    void Promise.all(sourceReads).then(() => {
+      if (summaryLoadRequestRef.current === requestId) setSummaryLoadedContextKey(contextKey);
+    });
+
+    return () => { summaryLoadRequestRef.current += 1; };
+  }, [summaryContextKey, workspace.isOpen, workspace.view]);
 
   const wasOpenRef = useRef(false);
   const lastActiveItemRef = useRef<string | null>(null);
@@ -1015,38 +1062,58 @@ export function BoardWorkspace({
     }
   };
 
-  const openSummary = async () => {
-    const boardPath = workspace.boardPath;
-    await Promise.all(workspace.agenda.map((entry) => loadSource(entry.itemId)));
-    if (sourceBoardPathRef.current !== boardPath) return;
+  const openSummary = () => {
+    setSummaryLoadedContextKey('');
     setSummarySelectionMessage('');
     workspace.showSummary();
   };
 
-  const summary = workspace.view === 'summary' ? buildMeetingSummary(workspace.agenda.map((entry) => {
+  const summaryEntries = workspace.view === 'summary' ? workspace.agenda.map((entry) => {
     const item = itemsById.get(entry.itemId)?.item;
     const cached = sourceStates.get(entry.itemId);
     const sourceLink = item && cached?.item === item && cached.result?.rawMarkdown != null
       ? cached.result.sourceLink
       : undefined;
     return { ...entry, sourceLink };
-  }), sourceLabels()) : '';
+  }) : [];
+  const hasSummaryTopics = summaryEntries.length > 0;
+  const summary = hasSummaryTopics ? buildMeetingSummary(summaryEntries, sourceLabels()) : '';
   const summaryNoteTargets: Array<{ cardId: string; file: TFile }> = [];
   if (workspace.view === 'summary') {
+    const seenPaths = new Set<string>();
     workspace.agenda.forEach((entry) => {
       const item = itemsById.get(entry.itemId)?.item;
       if (!item) return;
       getWorkspaceNoteFiles(app, boardFile, item.data.titleRaw, dateTrigger)
-        .forEach((file) => summaryNoteTargets.push({ cardId: item.id, file }));
+        .forEach((file) => {
+          if (seenPaths.has(file.path)) return;
+          seenPaths.add(file.path);
+          summaryNoteTargets.push({ cardId: item.id, file });
+        });
     });
   }
   const writeSummaryToWorkspaceNote = async (cardId: string, path: string) => {
-    const item = itemsById.get(cardId)?.item;
-    const file = summaryNoteTargets.find((target) => target.cardId === cardId && target.file.path === path)?.file;
+    const target = summaryNoteTargets.find((candidate) => candidate.cardId === cardId && candidate.file.path === path);
+    const item = target && itemsById.get(target.cardId)?.item;
+    const file = target?.file;
     if (!item || !file || !summary.trim() || view.app.vault.getAbstractFileByPath(path) !== file) return;
     setWorkspaceNoteSelections((current) => ({ ...current, [cardId]: file }));
     workspace.openDetails(cardId);
     await editWorkspaceNote(item, path, file, summary.trim());
+  };
+  const copyMeetingSummary = async () => {
+    if (summaryLinksPending || !summary.trim()) return;
+    try {
+      const clipboard = view.containerEl.ownerDocument.defaultView?.navigator.clipboard;
+      if (!clipboard?.writeText) throw new Error('Clipboard is unavailable');
+      await clipboard.writeText(summary);
+      setSummarySelectionMessage(text('Markdown copied to clipboard.'));
+    } catch {
+      if (summaryMarkdownDetailsRef.current) summaryMarkdownDetailsRef.current.open = true;
+      summaryTextRef.current?.focus();
+      summaryTextRef.current?.select();
+      setSummarySelectionMessage(text('Could not copy Markdown. The preview is selected; copy it manually.'));
+    }
   };
   const currentTopicIndex = topic
     ? workspace.agenda.findIndex((entry) => entry.itemId === topic.itemId)
@@ -1271,47 +1338,115 @@ export function BoardWorkspace({
               ← {text('Discussion')}
             </button>
           </div>
-          <p className="kanban-plugin__workspace-hint">{text('Preview the Markdown, select it, then copy it manually.')}</p>
-          <textarea
-            ref={summaryTextRef}
-            className="kanban-plugin__workspace-markdown"
-            data-workspace-preview="markdown"
-            aria-label={text('Meeting summary Markdown')}
-            readOnly
-            value={summary}
-            rows={Math.min(24, Math.max(8, summary.split('\n').length + 1))}
-            onFocus={() => setSummarySelectionMessage('')}
-          />
-          <div className="kanban-plugin__workspace-actions">
-            <button
-              type="button"
-              className="kanban-plugin__workspace-primary"
-              data-workspace-action="select-markdown"
-              onClick={() => {
-                summaryTextRef.current?.focus();
-                summaryTextRef.current?.select();
-                setSummarySelectionMessage(text('Markdown selected. Copy it manually.'));
-              }}
-            >
-              {text('Select Markdown')}
-            </button>
-            <span className="kanban-plugin__workspace-live" aria-live="polite">{summarySelectionMessage}</span>
-          </div>
-          {summaryNoteTargets.length > 0 && (
-            <div className="kanban-plugin__workspace-actions kanban-plugin__workspace-summary-note-actions">
-              {summaryNoteTargets.map(({ cardId, file }) => (
+          {hasSummaryTopics ? (
+            <>
+              <p className="kanban-plugin__workspace-hint" role="status" aria-live="polite">{summaryLinksPending
+                ? text('Loading summary links…')
+                : text(workspace.hideDrafts
+                  ? 'The summary includes all decisions and next steps even when drafts are hidden in discussion. Use Copy Markdown, or open the preview to select and copy it manually.'
+                  : 'Use Copy Markdown, or open the preview to select and copy it manually.')}</p>
+              <div className="kanban-plugin__workspace-actions">
                 <button
-                  key={`${cardId}:${file.path}`}
                   type="button"
-                  data-workspace-action="write-summary-to-note"
-                  data-card-id={cardId}
-                  data-note-path={file.path}
-                  onClick={() => { void writeSummaryToWorkspaceNote(cardId, file.path); }}
+                  className="kanban-plugin__workspace-primary"
+                  data-workspace-action="copy-markdown"
+                  disabled={summaryLinksPending}
+                  onClick={() => { void copyMeetingSummary(); }}
                 >
-                  {text('Write summary to {path}').replace('{path}', file.path)}
+                  {text('Copy Markdown')}
                 </button>
+                <span className="kanban-plugin__workspace-live" aria-live="polite">{summarySelectionMessage}</span>
+              </div>
+            </>
+          ) : (
+            <p className="kanban-plugin__workspace-empty" data-workspace-empty-summary role="status">
+              {text('There are no topics in this meeting summary yet.')}
+            </p>
+          )}
+          {hasSummaryTopics && (
+            <ol className="kanban-plugin__workspace-summary-list" data-workspace-summary-list>
+              {summaryEntries.map((entry) => (
+                <li key={entry.itemId} data-workspace-summary-entry data-card-id={entry.itemId}>
+                  <div className="kanban-plugin__workspace-summary-entry-head">
+                    <h3 data-summary-topic-title dir="auto">{entry.title}</h3>
+                    <span className="kanban-plugin__workspace-summary-status">{describeStatus(entry.status)}</span>
+                  </div>
+                  {entry.sourceLink ? (
+                    <div className="kanban-plugin__workspace-summary-source">
+                      <MarkdownRenderer markdownString={entry.sourceLink} />
+                    </div>
+                  ) : !summaryLinksPending && (
+                    <p className="kanban-plugin__workspace-hint">{text('Source unavailable')}</p>
+                  )}
+                  {entry.decision && (
+                    <div className="kanban-plugin__workspace-summary-draft">
+                      <strong>{text('Decision')}</strong>
+                      <p dir="auto">{entry.decision}</p>
+                    </div>
+                  )}
+                  {entry.nextStep && (
+                    <div className="kanban-plugin__workspace-summary-draft">
+                      <strong>{text('Next step')}</strong>
+                      <p dir="auto">{entry.nextStep}</p>
+                    </div>
+                  )}
+                </li>
               ))}
-            </div>
+            </ol>
+          )}
+          {hasSummaryTopics && (
+            <details
+              ref={summaryMarkdownDetailsRef}
+              className="kanban-plugin__workspace-summary-markdown"
+              data-workspace-markdown-preview
+            >
+              <summary data-workspace-action="markdown-preview">{text('Markdown preview')}</summary>
+              <textarea
+                ref={summaryTextRef}
+                className="kanban-plugin__workspace-markdown"
+                data-workspace-preview="markdown"
+                aria-label={text('Meeting summary Markdown')}
+                readOnly
+                disabled={summaryLinksPending}
+                value={summary}
+                rows={Math.min(24, Math.max(8, summary.split('\n').length + 1))}
+                onFocus={() => setSummarySelectionMessage('')}
+              />
+              <div className="kanban-plugin__workspace-actions">
+                <button
+                  type="button"
+                  data-workspace-action="select-markdown"
+                  disabled={summaryLinksPending}
+                  onClick={() => {
+                    summaryTextRef.current?.focus();
+                    summaryTextRef.current?.select();
+                    setSummarySelectionMessage(text('Markdown selected. Copy it manually.'));
+                  }}
+                >
+                  {text('Select Markdown')}
+                </button>
+              </div>
+            </details>
+          )}
+          {hasSummaryTopics && summaryNoteTargets.length > 0 && (
+            <>
+              <p className="kanban-plugin__workspace-hint">{text('Adding the summary opens an unsaved note draft. Save it from the note editor.')}</p>
+              <div className="kanban-plugin__workspace-actions kanban-plugin__workspace-summary-note-actions">
+                {summaryNoteTargets.map(({ cardId, file }) => (
+                  <button
+                    key={file.path}
+                    type="button"
+                    data-workspace-action="write-summary-to-note"
+                    data-card-id={cardId}
+                    data-note-path={file.path}
+                    disabled={summaryLinksPending}
+                    onClick={() => { void writeSummaryToWorkspaceNote(cardId, file.path); }}
+                  >
+                    {text('Add summary to draft at {path}').replace('{path}', file.path)}
+                  </button>
+                ))}
+              </div>
+            </>
           )}
         </section>
       )}
@@ -1568,7 +1703,7 @@ interface DiscussionViewProps {
   dateFormat: string;
   dateDisplayFormat: string;
   onReturnToCard(itemId: string | null): void;
-  onOpenSummary(): Promise<void>;
+  onOpenSummary(): void;
 }
 
 function DiscussionView({
@@ -1591,6 +1726,10 @@ function DiscussionView({
   const { view } = useContext(KanbanContext);
   const topicTitleId = view.id + '-workspace-topic-title';
   const [agendaVisible, setAgendaVisible] = useState(true);
+  const topicPanelRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!agendaVisible) topicPanelRef.current?.focus();
+  }, [agendaVisible]);
   const taskStatusSettings = {
     coreStatuses: [...doneSymbols, ...cancelledSymbols].map((symbol) => ({
       symbol,
@@ -1616,10 +1755,13 @@ function DiscussionView({
           <button type="button" className="kanban-plugin__workspace-quiet" onClick={workspace.toggleHideDrafts}>
             {workspace.hideDrafts ? text('Show drafts') : text('Hide drafts')}
           </button>
-          <button type="button" className="kanban-plugin__workspace-primary" data-workspace-action="open-summary" onClick={() => void onOpenSummary()}>
+          <button type="button" className="kanban-plugin__workspace-primary" data-workspace-action="open-summary" onClick={onOpenSummary}>
             {text('Meeting summary')}
           </button>
         </div>
+        <p className="kanban-plugin__workspace-hint kanban-plugin__workspace-session-hint" data-workspace-hint="session-lifetime" role="note">
+          {text('Agenda and discussion fields last only while this board tab is open. Save the meeting summary to a note or copy it.')}
+        </p>
       </div>
 
       <div className="kanban-plugin__workspace-discussion-grid">
@@ -1639,9 +1781,7 @@ function DiscussionView({
               {workspace.isReordering ? text('Done') : text('Reorder agenda')}
             </button>
           </div>
-          {workspace.agenda.length === 0 ? (
-            <p className="kanban-plugin__workspace-empty">{text('Add cards to the agenda from their details.')}</p>
-          ) : (
+          {workspace.agenda.length > 0 && (
             <ol data-workspace-agenda>
               {workspace.agenda.map((entry, index) => {
                 const isMissing = !itemsById.has(entry.itemId);
@@ -1713,7 +1853,13 @@ function DiscussionView({
           )}
         </section>
 
-        <article className="kanban-plugin__workspace-topic" data-agenda-topic-id={topic?.itemId} aria-labelledby={topicTitleId}>
+        <article
+          ref={topicPanelRef}
+          className="kanban-plugin__workspace-topic"
+          data-agenda-topic-id={topic?.itemId}
+          aria-labelledby={topicTitleId}
+          tabIndex={-1}
+        >
           <div className="kanban-plugin__workspace-topic-topline">
             <button
               type="button"
@@ -1787,11 +1933,11 @@ function DiscussionView({
                     </label>
                     <label>
                       <span>{text('Next step')}</span>
-                      <input
-                        type="text"
+                      <textarea
+                        rows={3}
                         data-agenda-field="next-step"
                         value={topic.nextStep}
-                        onInput={(event) => workspace.setNextStep(topic.itemId, (event.currentTarget as HTMLInputElement).value)}
+                        onInput={(event) => workspace.setNextStep(topic.itemId, (event.currentTarget as HTMLTextAreaElement).value)}
                       />
                     </label>
                   </div>
@@ -1802,18 +1948,30 @@ function DiscussionView({
                 <div>
                   <button
                     type="button"
+                    data-workspace-action="previous-topic"
                     disabled={!previousTopicId}
                     onClick={() => previousTopicId && workspace.setTopic(previousTopicId)}
                   >
                     ← {text('Previous')}
                   </button>
-                  <button
-                    type="button"
-                    disabled={!nextTopicId}
-                    onClick={() => nextTopicId && workspace.setTopic(nextTopicId)}
-                  >
-                    {text('Next')} →
-                  </button>
+                  {nextTopicId ? (
+                    <button
+                      type="button"
+                      data-workspace-action="next-topic"
+                      onClick={() => workspace.setTopic(nextTopicId)}
+                    >
+                      {text('Next')} →
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="kanban-plugin__workspace-primary"
+                      data-workspace-action="footer-open-summary"
+                      onClick={onOpenSummary}
+                    >
+                      {text('Meeting summary')}
+                    </button>
+                  )}
                 </div>
                 <div>
                   <button
@@ -1840,7 +1998,9 @@ function DiscussionView({
           ) : (
             <div className="kanban-plugin__workspace-empty">
               <h3 id={topicTitleId}>{text('Agenda')}</h3>
-              <p>{text('Add cards to the agenda from their details.')}</p>
+              <p className="kanban-plugin__workspace-hint" data-workspace-hint="agenda-entrypoints" role="note">
+                {text('Add one card from its details, or select several cards on the board and add them to the agenda.')}
+              </p>
             </div>
           )}
         </article>

@@ -217,6 +217,7 @@ export function BoardNoteEditor({
   const isReconciling = draft?.textBeforeReconcile !== undefined && !!draft.snapshot && !conflict;
   const wouldReplaceLatest = isReconciling && hasUnsavedChanges && draft.text === draft.textBeforeReconcile;
   const isEditing = !!selectedChoice && !!draft?.editing;
+  const noteState = hasUnsavedChanges ? 'draft' : draft?.status === 'saved' ? 'saved' : undefined;
   const quickLines = showQuickPreview && !isEditing ? previewText?.split(/\r?\n/, 15) : undefined;
   const quickPreviewTruncated = !!quickLines && quickLines.length > 14;
   const renderedPreview = quickPreviewTruncated ? `${quickLines.slice(0, 14).join('\n')}\n…` : previewText;
@@ -287,13 +288,18 @@ export function BoardNoteEditor({
     >
       <header className="kanban-plugin__workspace-note-header">
         <div className="kanban-plugin__workspace-note-heading">
-          <h3>{text('Working note')}</h3>
+          <h3>
+            {text('Working note')}
+            {selectedChoice && noteState && (
+              <small data-workspace-note-state={noteState}>
+                {' \u00b7 '}{text(noteState === 'draft' ? 'Unsaved changes' : 'Saved')}
+              </small>
+            )}
+          </h3>
           {selectedChoice && (
             <p className="kanban-plugin__workspace-note-path" dir="auto">
               <strong>{selectedChoice.file.basename}</strong>
               <code>{selectedChoice.path}</code>
-              {hasUnsavedChanges && <small>{text('Unsaved changes')}</small>}
-              {!hasUnsavedChanges && draft?.status === 'saved' && <small>{text('Saved')}</small>}
             </p>
           )}
         </div>

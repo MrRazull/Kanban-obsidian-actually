@@ -6,6 +6,7 @@ import { useNestedEntityPath } from 'src/dnd/components/Droppable';
 import { t } from 'src/lang/helpers';
 import { parseLaneTitle } from 'src/parsers/helpers/parser';
 import { collectCancelledSymbols, collectDoneSymbols, getCheckCharKind } from 'src/helpers/taskStatus';
+import { getTasksPluginSettings } from 'src/parsers/helpers/inlineMetadata';
 
 import { getDropAction } from '../Editor/helpers';
 import { GripIcon } from '../Icon/GripIcon';
@@ -127,7 +128,7 @@ export const LaneHeader = memo(function LaneHeader({
   // и ни один байт доски от этого не меняется (D31, D41).
   const overdueEnabled = stateManager.useSetting('lane-overdue-counter');
   const overdueThreshold = stateManager.useSetting('lane-overdue-threshold-days') ?? 0;
-  const taskSettings = (stateManager.app as any)?.plugins?.plugins?.['obsidian-tasks-plugin']?.settings?.statusSettings ?? null;
+  const taskSettings = getTasksPluginSettings(stateManager.app)?.statusSettings ?? null;
   const done = collectDoneSymbols(taskSettings);
   const cancelled = collectCancelledSymbols(taskSettings);
   const overdueCards = overdueEnabled ? lane.children.map((item) => ({

@@ -210,7 +210,7 @@ export function useSettingsMenu({ setEditState, path, lane }: UseSettingsMenuPar
 
         lane.children.forEach((item) => {
           const target =
-            item.data.checked && isTaskCheckCharDone(item.data.checkChar)
+          item.data.checked && isTaskCheckCharDone(item.data.checkChar, stateManager.app)
               ? completed
               : incomplete;
           target.push(item);

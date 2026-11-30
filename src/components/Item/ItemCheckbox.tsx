@@ -56,7 +56,7 @@ export const ItemCheckbox = memo(function ItemCheckbox({
           data: {
             checkChar: {
               $apply: (v) => {
-                return v === ' ' ? getTaskStatusDone() : ' ';
+                return v === ' ' ? getTaskStatusDone(stateManager.app) : ' ';
               },
             },
             $toggle: ['checked'],

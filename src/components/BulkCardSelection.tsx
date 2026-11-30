@@ -69,9 +69,11 @@ export interface BulkCardSelectionBarProps {
   hiddenSelectedCount: number;
   lanes: Lane[];
   busy: boolean;
+  canAddToAgenda: boolean;
   onModeChange: (active: boolean) => void;
   onClear: () => void;
   onAction: (action: BulkCardAction) => void;
+  onAddToAgenda: () => void;
 }
 
 export function BulkCardSelectionBar({
@@ -81,9 +83,11 @@ export function BulkCardSelectionBar({
   hiddenSelectedCount,
   lanes,
   busy,
+  canAddToAgenda,
   onModeChange,
   onClear,
   onAction,
+  onAddToAgenda,
 }: BulkCardSelectionBarProps) {
   const [targetLaneId, setTargetLaneId] = useState(lanes[0]?.id || '');
   const workflowUi = useContext(KanbanContext)?.workflowUi === true;
@@ -120,6 +124,16 @@ export function BulkCardSelectionBar({
             <span className="kanban-workflow-bulk-status-hint">
               {t('Moving cards keeps their task status')}
             </span>
+          )}
+          {workflowUi && canAddToAgenda && (
+            <button
+              type="button"
+              data-workspace-action="add-selected-to-agenda"
+              disabled={busy}
+              onClick={onAddToAgenda}
+            >
+              {t('Add to agenda')}
+            </button>
           )}
           <label className="kanban-w2-bulk-lane-label">
             <span>{t('Move to lane')}</span>

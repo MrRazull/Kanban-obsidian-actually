@@ -44,7 +44,7 @@ export interface BoardModifiers {
 
 export function getBoardModifiers(view: KanbanView, stateManager: StateManager): BoardModifiers {
   const isCompletedItem = (item: Item) =>
-    item.data.checked && isTaskCheckCharDone(item.data.checkChar);
+    item.data.checked && isTaskCheckCharDone(item.data.checkChar, stateManager.app);
 
   const appendArchiveDate = (item: Item) => {
     const archiveDateFormat = stateManager.getSetting('archive-date-format');
