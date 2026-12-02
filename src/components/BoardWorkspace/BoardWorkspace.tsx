@@ -19,17 +19,18 @@ import { t } from '../../lang/helpers';
 import { getTasksPluginSettings } from '../../parsers/helpers/inlineMetadata';
 import { removeBlockId } from '../../parsers/helpers/parser';
 import { BoardNoteDraftList, BoardNoteEditor } from './BoardNoteEditor';
+import { DiscussionSummarySave } from './DiscussionSummarySave';
 import type { BoardNoteConflict, BoardNoteDraft, BoardNoteDraftSummary, BoardNoteFileChoice, BoardNoteStatus } from './BoardNoteEditor';
 import {
   createWorkspaceNoteDraftKey,
   findWorkspaceNoteDraftByFile,
   getWorkspaceNoteDraft,
   getWorkspaceNoteDrafts,
-  removeWorkspaceNoteDraft,
   subscribeWorkspaceNoteDrafts,
   upsertWorkspaceNoteDraft,
 } from './workspaceNoteDrafts';
 import type { WorkspaceNoteDraftRecord } from './workspaceNoteDrafts';
+import { flushWorkspaceNoteAutosave, scheduleWorkspaceNoteAutosave } from './workspaceNoteAutosave';
 import { MarkdownRenderer } from '../MarkdownRenderer/MarkdownRenderer';
 import { KanbanContext } from '../context';
 import { DEFAULT_SUBTASK_DISPLAY, renderSubtaskMarkdown } from '../Item/subtasks';
@@ -90,18 +91,6 @@ function linklessTitle(titleRaw: string): string {
     .map((line) => line.replace(/[ \t]+$/g, ''))
     .join('\n')
     .trimEnd();
-}
-
-function appendBlockToDraft(current: string, block: string): string {
-  const content = block.trim();
-  if (!content) return current;
-
-  const normalizedCurrent = current.replace(/\r\n?/g, '\n');
-  const normalizedContent = content.replace(/\r\n?/g, '\n');
-  if (`\n${normalizedCurrent}\n`.includes(`\n${normalizedContent}\n`)) return current;
-  if (!current) return content;
-  const separator = current.endsWith('\n\n') ? '' : current.endsWith('\n') ? '\n' : '\n\n';
-  return `${current}${separator}${content}`;
 }
 
 function cardIdentities(items: readonly BoardWorkspaceItem[]): Map<string, BoardCardIdentity> {
@@ -329,6 +318,7 @@ export function BoardWorkspace({
   items,
   getSource,
   onReturnToCard,
+  onSelectCardsOnBoard,
   capturedContext,
   onEndCapturedContext,
   onCreateAnother,
@@ -433,6 +423,13 @@ export function BoardWorkspace({
       statusMessage: activeWorkspaceNoteDraftRecord.statusMessage,
     }
     : undefined;
+  const activeAutosaveKey = activeWorkspaceNoteDraftRecord?.editing
+    ? activeWorkspaceNoteDraftRecord.key : undefined;
+  useEffect(() => {
+    if (!activeAutosaveKey) return;
+    return () => { void flushWorkspaceNoteAutosave(activeAutosaveKey).catch(console.error); };
+  }, [activeAutosaveKey]);
+
   const activeWorkspaceNoteConflict: BoardNoteConflict | undefined = activeWorkspaceNoteDraftRecord?.status === 'conflict' ||
     activeWorkspaceNoteDraftRecord?.status === 'orphaned'
     ? {
@@ -448,19 +445,25 @@ export function BoardWorkspace({
       latestMissing: activeWorkspaceNoteDraftRecord.latestMissing,
     }
     : undefined;
-  const workspaceNoteDraftSummaries: BoardNoteDraftSummary[] = workspaceNoteDraftRecords
-    .filter((draft) => draft.status === 'conflict' ||
-      (!!draft.snapshot && workspaceNoteText(draft.snapshot.markdown) !== draft.text))
-    .map((draft) => ({
+  const workspaceNoteDraftSummaries: BoardNoteDraftSummary[] = [];
+  for (const draft of workspaceNoteDraftRecords) {
+    const dirty = !!draft.snapshot && workspaceNoteText(draft.snapshot.markdown) !== draft.text;
+    if (!dirty && draft.status !== 'conflict') continue;
+    const orphaned = draft.status === 'orphaned' || !isLiveNoteFile(view.app, draft.file) ||
+      (!itemsById.has(draft.cardId) && items.filter((entry) => cardIdentity(entry.item) === draft.cardIdentity).length !== 1);
+    const state = orphaned ? 'orphaned' : draft.status === 'conflict' ? 'conflict'
+      : draft.status === 'error' ? 'error' : 'editing';
+    if (draft.key === activeAutosaveKey && state === 'editing' &&
+        draft.textBeforeReconcile === undefined) continue;
+    workspaceNoteDraftSummaries.push({
       key: draft.key,
       cardId: draft.cardId,
       notePath: draft.notePath,
       title: draft.file.basename || draft.notePath,
       updatedAt: draft.updatedAt,
-      state: draft.status === 'orphaned' || !isLiveNoteFile(view.app, draft.file) ||
-        (!itemsById.has(draft.cardId) && items.filter((entry) => cardIdentity(entry.item) === draft.cardIdentity).length !== 1)
-        ? 'orphaned' : draft.status === 'conflict' ? 'conflict' : 'editing',
-    }));
+      state,
+    });
+  }
   const activeWorkspaceNoteStatus = activeItem ? workspaceNoteStatuses[activeItem.id] : undefined;
   const topicId = workspace.topicItemId || workspace.agenda[0]?.itemId || null;
   const topic = topicId ? workspace.agenda.find((entry) => entry.itemId === topicId) : undefined;
@@ -624,14 +627,17 @@ export function BoardWorkspace({
 
   const wasOpenRef = useRef(false);
   const lastActiveItemRef = useRef<string | null>(null);
+  const lastViewRef = useRef(workspace.view);
   useEffect(() => {
     const opened = workspace.isOpen && !wasOpenRef.current;
     const selectedAnotherItem = workspace.isOpen && workspace.activeItemId !== lastActiveItemRef.current;
+    const switchedView = workspace.isOpen && workspace.view !== lastViewRef.current;
     wasOpenRef.current = workspace.isOpen;
     lastActiveItemRef.current = workspace.activeItemId;
+    lastViewRef.current = workspace.view;
 
     const pane = paneRef.current;
-    if (!pane || (!opened && (!selectedAnotherItem || pane.contains(pane.ownerDocument.activeElement)))) return;
+    if (!pane || (!opened && !switchedView && (!selectedAnotherItem || pane.contains(pane.ownerDocument.activeElement)))) return;
     pane.ownerDocument.defaultView?.requestAnimationFrame(() => headingRef.current?.focus({ preventScroll: true }));
   }, [workspace.activeItemId, workspace.isOpen, workspace.view]);
 
@@ -669,9 +675,12 @@ export function BoardWorkspace({
   const returnToBoard = () => {
     if (activeCapturedContext || workspace.detailsOnly) {
       const itemId = activeCapturedContext?.itemId || workspace.activeItemId;
-      workspace.close(false);
       onEndCapturedContext?.();
-      if (itemId) onReturnToCard(itemId);
+      if (itemId && itemsById.has(itemId)) {
+        returnToCard(itemId);
+      } else {
+        workspace.close(true);
+      }
       return;
     }
     workspace.close(true);
@@ -726,24 +735,23 @@ export function BoardWorkspace({
   const getDraft = (key: string) => getWorkspaceNoteDraft(app, boardFile, key);
   const putDraft = (draft: WorkspaceNoteDraftRecord) => upsertWorkspaceNoteDraft(app, boardFile, draft);
 
+  const draftHasChanges = (draft: WorkspaceNoteDraftRecord) =>
+    !!draft.snapshot && workspaceNoteText(draft.snapshot.markdown) !== draft.text;
+
   const guardDraft = (draft: WorkspaceNoteDraftRecord): WorkspaceNoteDraftRecord => {
-    if (draft.releaseDraftGuard) return draft;
+    if (draft.releaseDraftGuard || !draftHasChanges(draft)) return draft;
     return { ...draft, releaseDraftGuard: registerWorkspaceNoteDraftGuard(app, boardFile, draft.file) };
   };
 
   const editWorkspaceNote = async (
     item: Item,
     path: string,
-    file: TFile,
-    appendText?: string
+    file: TFile
   ): Promise<WorkspaceNoteDraftRecord | undefined> => {
     if (file.path !== path || !isLiveNoteFile(app, file)) return undefined;
 
     const current = draftForFile(file);
-    if (current?.loading || current?.saving) {
-      if (appendText) new Notice(text(current.saving ? 'Saving note…' : 'Loading note…'));
-      return undefined;
-    }
+    if (current?.loading) return undefined;
     if (current?.status === 'orphaned') return undefined;
     if (current?.snapshot) {
       const owner = itemsByIdRef.current.get(current.cardId)?.item || item;
@@ -752,7 +760,6 @@ export function BoardWorkspace({
         cardId: owner.id,
         cardIdentity: cardIdentity(owner),
         cardTitleRaw: owner.data.titleRaw,
-        text: appendText ? appendBlockToDraft(current.text, appendText) : current.text,
         editing: true,
         updatedAt: Date.now(),
       });
@@ -782,16 +789,15 @@ export function BoardWorkspace({
       const snapshot = await readWorkspaceNote(app, file);
       const latest = getDraft(pending.key);
       if (!latest?.loading) return undefined;
-      const baseText = workspaceNoteText(snapshot.markdown);
-      const next: WorkspaceNoteDraftRecord = {
+      const next = guardDraft({
         ...latest,
         notePath: snapshot.path,
         snapshot,
-        text: appendText ? appendBlockToDraft(baseText, appendText) : baseText,
+        text: workspaceNoteText(snapshot.markdown),
         loading: false,
         statusMessage: undefined,
         updatedAt: Date.now(),
-      };
+      });
       putDraft(next);
       return next;
     } catch {
@@ -810,62 +816,52 @@ export function BoardWorkspace({
     }
   };
 
-  const updateWorkspaceNoteText = (path: string, value: string) => {
-    const current = draftForPath(path);
-    if (!current?.editing || current.loading || current.saving) return;
+  const recordWorkspaceNoteSave = (draft: WorkspaceNoteDraftRecord, snapshot: WorkspaceNoteSnapshot) => {
+    const clean = workspaceNoteText(snapshot.markdown) === draft.text;
+    if (clean) draft.releaseDraftGuard?.();
+    const retainBuffer = draft.editing || !clean;
     putDraft({
-      ...current,
-      text: value,
-      status: current.status === 'conflict' ? 'conflict' : 'editing',
-      statusMessage: current.status === 'conflict' ? current.statusMessage : undefined,
+      ...draft,
+      notePath: snapshot.path,
+      snapshot: retainBuffer ? snapshot : undefined,
+      text: retainBuffer ? draft.text : '',
+      latestSnapshot: undefined,
+      textBeforeReconcile: undefined,
+      saving: false,
+      status: clean ? 'saved' : 'editing',
+      statusMessage: undefined,
+      conflictReason: undefined,
+      releaseDraftGuard: clean ? undefined : draft.releaseDraftGuard,
       updatedAt: Date.now(),
     });
   };
 
-  const saveWorkspaceNoteDraft = async (path: string) => {
-    const draft = draftForPath(path);
-    if (
-      !draft?.snapshot || !draft.editing || draft.loading || draft.saving ||
-      draft.status === 'conflict' || draft.status === 'orphaned' || draft.snapshot.path !== path
-    ) return;
+  const saveWorkspaceNoteDraft = async (key: string) => {
+    const draft = getDraft(key);
+    if (!draft?.snapshot || draft.loading || draft.saving ||
+        draft.status === 'conflict' || draft.status === 'orphaned' || draft.status === 'error') return;
+    if (!draftHasChanges(draft)) {
+      recordWorkspaceNoteSave(draft, draft.snapshot);
+      return;
+    }
+    if (draft.textBeforeReconcile !== undefined) return;
 
-    putDraft({
-      ...draft,
-      saving: true,
-      statusMessage: text('Saving note…'),
-      updatedAt: Date.now(),
-    });
-
+    putDraft({ ...draft, saving: true, statusMessage: undefined, updatedAt: Date.now() });
     try {
-      await saveWorkspaceNote(app, draft.snapshot, draft.text);
-      const current = getDraft(draft.key);
-      if (!current?.saving) return;
-      current.releaseDraftGuard?.();
-      putDraft({
-        ...current,
-        snapshot: undefined,
-        latestSnapshot: undefined,
-        textBeforeReconcile: undefined,
-        text: '',
-        editing: false,
-        saving: false,
-        status: 'saved',
-        statusMessage: text('Saved'),
-        conflictReason: undefined,
-        releaseDraftGuard: undefined,
-        updatedAt: Date.now(),
-      });
+      const saved = await saveWorkspaceNote(app, draft.snapshot, draft.text);
+      const current = getDraft(key);
+      if (current?.saving) recordWorkspaceNoteSave(current, saved);
     } catch (error) {
       const code = (error as { code?: string })?.code;
       const latestSnapshot = await readWorkspaceNote(app, draft.file).catch(() => undefined);
-      const current = getDraft(draft.key);
+      const current = getDraft(key);
       if (!current?.saving) return;
       if (!isLiveNoteFile(app, draft.file) || (code === 'unavailable' && !latestSnapshot)) {
         putDraft(unavailableDraft(app, current));
         return;
       }
 
-      const renamed = !!latestSnapshot && latestSnapshot.path !== path;
+      const renamed = !!latestSnapshot && latestSnapshot.path !== draft.snapshot.path;
       const changed = !!latestSnapshot && latestSnapshot.markdown !== draft.snapshot.markdown;
       const conflict = code === 'native-editor' || code === 'conflict' || renamed || changed;
       putDraft({
@@ -882,10 +878,47 @@ export function BoardWorkspace({
     }
   };
 
-  const cancelWorkspaceNoteEdit = (path: string) => {
+  const queueWorkspaceNoteSave = (key: string) => {
+    scheduleWorkspaceNoteAutosave(key, () => saveWorkspaceNoteDraft(key));
+  };
+
+  const updateWorkspaceNoteText = (path: string, value: string) => {
+    const current = draftForPath(path);
+    if (!current?.editing || current.loading || current.status === 'orphaned' || current.text === value) return;
+    const conflict = current.status === 'conflict';
+    const next = guardDraft({
+      ...current,
+      text: value,
+      status: conflict ? 'conflict' : 'editing',
+      statusMessage: conflict ? current.statusMessage : undefined,
+      updatedAt: Date.now(),
+    });
+    putDraft(next);
+    if (!conflict) queueWorkspaceNoteSave(next.key);
+  };
+
+  const confirmWorkspaceNoteWrite = (path: string) => {
     const draft = draftForPath(path);
-    if (!draft || draft.saving) return;
-    removeWorkspaceNoteDraft(app, boardFile, draft.key);
+    if (!draft?.editing || draft.loading || draft.saving || draft.status === 'conflict') return;
+    putDraft({
+      ...draft, status: 'editing', statusMessage: undefined,
+      textBeforeReconcile: undefined,
+    });
+    queueWorkspaceNoteSave(draft.key);
+    void flushWorkspaceNoteAutosave(draft.key).catch(console.error);
+  };
+
+  const closeWorkspaceNoteEditor = (path: string) => {
+    const draft = draftForPath(path);
+    if (!draft?.snapshot || !draft.editing || draft.loading) return;
+    const closed = { ...draft, editing: false };
+    if (!draft.saving && !draftHasChanges(draft) && draft.status !== 'conflict' && draft.status !== 'error') {
+      recordWorkspaceNoteSave(closed, draft.snapshot);
+      return;
+    }
+    putDraft(closed);
+    queueWorkspaceNoteSave(draft.key);
+    void flushWorkspaceNoteAutosave(draft.key).catch(console.error);
   };
 
   const refreshLatestForDraft = async (key: string) => {
@@ -976,7 +1009,7 @@ export function BoardWorkspace({
     const draft = found?.snapshot && found.editing ? found : await editWorkspaceNote(activeItem, path, file);
     if (!draft) return;
     const current = getDraft(draft.key);
-    if (!current?.editing || current.loading || current.saving) return;
+    if (!current?.editing || current.loading) return;
     const prefix = current.text && !current.text.endsWith('\n') ? '\n' : '';
     updateWorkspaceNoteText(path, `${current.text}${prefix}- [ ] `);
   };
@@ -1078,29 +1111,15 @@ export function BoardWorkspace({
   }) : [];
   const hasSummaryTopics = summaryEntries.length > 0;
   const summary = hasSummaryTopics ? buildMeetingSummary(summaryEntries, sourceLabels()) : '';
-  const summaryNoteTargets: Array<{ cardId: string; file: TFile }> = [];
+  const summaryNoteTargets = new Map<string, TFile>();
   if (workspace.view === 'summary') {
-    const seenPaths = new Set<string>();
     workspace.agenda.forEach((entry) => {
       const item = itemsById.get(entry.itemId)?.item;
       if (!item) return;
       getWorkspaceNoteFiles(app, boardFile, item.data.titleRaw, dateTrigger)
-        .forEach((file) => {
-          if (seenPaths.has(file.path)) return;
-          seenPaths.add(file.path);
-          summaryNoteTargets.push({ cardId: item.id, file });
-        });
+        .forEach((file) => summaryNoteTargets.set(file.path, file));
     });
   }
-  const writeSummaryToWorkspaceNote = async (cardId: string, path: string) => {
-    const target = summaryNoteTargets.find((candidate) => candidate.cardId === cardId && candidate.file.path === path);
-    const item = target && itemsById.get(target.cardId)?.item;
-    const file = target?.file;
-    if (!item || !file || !summary.trim() || view.app.vault.getAbstractFileByPath(path) !== file) return;
-    setWorkspaceNoteSelections((current) => ({ ...current, [cardId]: file }));
-    workspace.openDetails(cardId);
-    await editWorkspaceNote(item, path, file, summary.trim());
-  };
   const copyMeetingSummary = async () => {
     if (summaryLinksPending || !summary.trim()) return;
     try {
@@ -1140,14 +1159,18 @@ export function BoardWorkspace({
         event.preventDefault();
         event.stopPropagation();
         if (workspace.isExpanded) workspace.toggleExpanded();
-        else if (activeCapturedContext || workspace.detailsOnly) returnToBoard();
-        else workspace.close(true);
+        else returnToBoard();
       }}
     >
       <header className="kanban-plugin__workspace-header">
-        <h2 id={headingId} ref={headingRef} tabIndex={-1} className="kanban-plugin__workspace-heading">
-          {workspaceTitle}
-        </h2>
+        <div className="kanban-plugin__workspace-header-main">
+          <h2 id={headingId} ref={headingRef} tabIndex={-1} className="kanban-plugin__workspace-heading">
+            {workspaceTitle}
+          </h2>
+          <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="return-to-board" onClick={returnToBoard}>
+            <span aria-hidden="true">← </span>{text('Return to board')}
+          </button>
+        </div>
         {!workspace.detailsOnly && <div className="kanban-plugin__workspace-tabs" role="group" aria-label={text('Board workspace')}>
           <button
             type="button"
@@ -1163,7 +1186,7 @@ export function BoardWorkspace({
             aria-pressed={workspace.view === 'discussion'}
             className={classcat({ 'is-active': workspace.view === 'discussion' })}
             data-workspace-action="show-discussion"
-            onClick={workspace.openDiscussion}
+            onClick={() => workspace.openDiscussion()}
           >
             {text('Discussion')} <span className="kanban-plugin__workspace-count">{workspace.agendaCount}</span>
           </button>
@@ -1178,9 +1201,6 @@ export function BoardWorkspace({
                 <p className="kanban-plugin__workspace-eyebrow">
                   {activeEntry.laneTitle} · Tasks: {describeTaskStatus(getTaskStatusLabel(activeItem, topicTaskStatusSettings))}
                 </p>
-                <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="return-to-board" onClick={returnToBoard}>
-                  ← {text(activeCapturedContext || workspace.detailsOnly ? 'Go to board' : 'Return to board')}
-                </button>
               </div>
 
               <div id={cardTitleId} className="kanban-plugin__workspace-card-title">
@@ -1225,6 +1245,15 @@ export function BoardWorkspace({
                 >
                   {detailItemIsInAgenda ? text('Remove from agenda') : text('Add to agenda')}
                 </button>
+                {detailItemIsInAgenda && workspace.enabled && (
+                  <button
+                    type="button"
+                    data-workspace-action="discuss-added-card"
+                    onClick={() => workspace.openDiscussion(activeItem.id)}
+                  >
+                    {text('Go to discussion')}
+                  </button>
+                )}
                 {activeCapturedContext?.returnToNote && (
                   <button
                     type="button"
@@ -1264,8 +1293,8 @@ export function BoardWorkspace({
                 onCreate={() => { void createWorkspaceNote(); }}
                 onEdit={(file, path) => { void editWorkspaceNote(activeItem, path, file); }}
                 onDraftChange={(path, value) => updateWorkspaceNoteText(path, value)}
-                onSave={(path) => { void saveWorkspaceNoteDraft(path); }}
-                onCancel={(path) => cancelWorkspaceNoteEdit(path)}
+                onSave={confirmWorkspaceNoteWrite}
+                onClose={closeWorkspaceNoteEditor}
                 onToggleExpanded={workspace.toggleExpanded}
                 onResumeDraft={resumeWorkspaceNoteDraft}
                 onCopyDraft={(key) => { void copyWorkspaceNoteDraft(key); }}
@@ -1298,7 +1327,7 @@ export function BoardWorkspace({
           ) : (
             <>
               <div className="kanban-plugin__workspace-empty" role="status">
-                <p>{text('Card no longer available')}</p>
+                <p>{text(workspace.activeItemId ? 'Card no longer available' : 'Select a card on the board')}</p>
                 {workspace.activeItemId && <button type="button" onClick={() => workspace.openDiscussion()}>{text('Continue discussion')}</button>}
               </div>
               <BoardNoteDraftList
@@ -1327,6 +1356,7 @@ export function BoardWorkspace({
           dateFormat={dateFormat}
           dateDisplayFormat={dateDisplayFormat}
           onReturnToCard={returnToCard}
+          onSelectCardsOnBoard={onSelectCardsOnBoard}
           onOpenSummary={openSummary}
         />
       )}
@@ -1340,15 +1370,24 @@ export function BoardWorkspace({
           </div>
           {hasSummaryTopics ? (
             <>
-              <p className="kanban-plugin__workspace-hint" role="status" aria-live="polite">{summaryLinksPending
-                ? text('Loading summary links…')
-                : text(workspace.hideDrafts
-                  ? 'The summary includes all decisions and next steps even when drafts are hidden in discussion. Use Copy Markdown, or open the preview to select and copy it manually.'
-                  : 'Use Copy Markdown, or open the preview to select and copy it manually.')}</p>
+              {(summaryLinksPending || workspace.hideDrafts) && (
+                <p className="kanban-plugin__workspace-hint" role="status" aria-live="polite">
+                  {summaryLinksPending
+                    ? text('Loading summary links…')
+                    : text('The summary includes decisions and next steps hidden in discussion.')}
+                </p>
+              )}
+              <DiscussionSummarySave
+                app={app}
+                board={boardFile}
+                summary={summary}
+                linkedNotes={[...summaryNoteTargets.values()]}
+                disabled={summaryLinksPending}
+              />
               <div className="kanban-plugin__workspace-actions">
                 <button
                   type="button"
-                  className="kanban-plugin__workspace-primary"
+                  className="kanban-plugin__workspace-quiet"
                   data-workspace-action="copy-markdown"
                   disabled={summaryLinksPending}
                   onClick={() => { void copyMeetingSummary(); }}
@@ -1427,26 +1466,6 @@ export function BoardWorkspace({
                 </button>
               </div>
             </details>
-          )}
-          {hasSummaryTopics && summaryNoteTargets.length > 0 && (
-            <>
-              <p className="kanban-plugin__workspace-hint">{text('Adding the summary opens an unsaved note draft. Save it from the note editor.')}</p>
-              <div className="kanban-plugin__workspace-actions kanban-plugin__workspace-summary-note-actions">
-                {summaryNoteTargets.map(({ cardId, file }) => (
-                  <button
-                    key={file.path}
-                    type="button"
-                    data-workspace-action="write-summary-to-note"
-                    data-card-id={cardId}
-                    data-note-path={file.path}
-                    disabled={summaryLinksPending}
-                    onClick={() => { void writeSummaryToWorkspaceNote(cardId, file.path); }}
-                  >
-                    {text('Add summary to draft at {path}').replace('{path}', file.path)}
-                  </button>
-                ))}
-              </div>
-            </>
           )}
         </section>
       )}
@@ -1703,6 +1722,7 @@ interface DiscussionViewProps {
   dateFormat: string;
   dateDisplayFormat: string;
   onReturnToCard(itemId: string | null): void;
+  onSelectCardsOnBoard(): void;
   onOpenSummary(): void;
 }
 
@@ -1721,6 +1741,7 @@ function DiscussionView({
   dateFormat,
   dateDisplayFormat,
   onReturnToCard,
+  onSelectCardsOnBoard,
   onOpenSummary,
 }: DiscussionViewProps) {
   const { view } = useContext(KanbanContext);
@@ -1739,7 +1760,7 @@ function DiscussionView({
 
   return (
     <div className="kanban-plugin__workspace-discussion">
-      <div className="kanban-plugin__workspace-session-bar">
+      {topic && <div className="kanban-plugin__workspace-session-bar">
         <div>
           <strong>{withCount(text('Discussed {count} of {total}'), {
             count: workspace.discussedCount,
@@ -1762,10 +1783,10 @@ function DiscussionView({
         <p className="kanban-plugin__workspace-hint kanban-plugin__workspace-session-hint" data-workspace-hint="session-lifetime" role="note">
           {text('Agenda and discussion fields last only while this board tab is open. Save the meeting summary to a note or copy it.')}
         </p>
-      </div>
+      </div>}
 
-      <div className="kanban-plugin__workspace-discussion-grid">
-        <section className={classcat([
+      <div className={classcat(['kanban-plugin__workspace-discussion-grid', !topic && 'is-empty'])}>
+        {topic && <section className={classcat([
           'kanban-plugin__workspace-agenda',
           !agendaVisible && 'is-hidden-narrow',
         ])} aria-label={text('Agenda')}>
@@ -1851,7 +1872,7 @@ function DiscussionView({
               })}
             </ol>
           )}
-        </section>
+        </section>}
 
         <article
           ref={topicPanelRef}
@@ -1860,7 +1881,7 @@ function DiscussionView({
           aria-labelledby={topicTitleId}
           tabIndex={-1}
         >
-          <div className="kanban-plugin__workspace-topic-topline">
+          {topic && <div className="kanban-plugin__workspace-topic-topline">
             <button
               type="button"
               className="kanban-plugin__workspace-quiet kanban-plugin__workspace-agenda-back"
@@ -1868,18 +1889,16 @@ function DiscussionView({
             >
               ← {text(agendaVisible ? 'Hide agenda' : 'Agenda')}
             </button>
-            {topic && (
-              <p className="kanban-plugin__workspace-eyebrow">
-                {withCount(text('Agenda item {position} of {total}'), {
-                  position: topicPosition,
-                  total: workspace.agendaCount,
-                })} · {describeStatus(topic.status)}
-              </p>
-            )}
+            <p className="kanban-plugin__workspace-eyebrow">
+              {withCount(text('Agenda item {position} of {total}'), {
+                position: topicPosition,
+                total: workspace.agendaCount,
+              })} · {describeStatus(topic.status)}
+            </p>
             {topicItem && <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="return-topic-to-board" onClick={() => onReturnToCard(topic.itemId)}>
               ▥ {text('On the board')}
             </button>}
-          </div>
+          </div>}
 
           {topic ? (
             <>
@@ -1922,11 +1941,13 @@ function DiscussionView({
 
                 {!workspace.hideDrafts && (
                   <div className="kanban-plugin__workspace-notes">
+                    <p className="kanban-plugin__workspace-hint">{text('Decision and next step are included in the meeting summary.')}</p>
                     <label>
                       <span>{text('Decision')}</span>
                       <textarea
                         rows={3}
                         data-agenda-field="decision"
+                        placeholder={text('For example, agree on the new deadline')}
                         value={topic.decision}
                         onInput={(event) => workspace.setDecision(topic.itemId, (event.currentTarget as HTMLTextAreaElement).value)}
                       />
@@ -1936,6 +1957,7 @@ function DiscussionView({
                       <textarea
                         rows={3}
                         data-agenda-field="next-step"
+                        placeholder={text('For example, send the plan to the team by Friday')}
                         value={topic.nextStep}
                         onInput={(event) => workspace.setNextStep(topic.itemId, (event.currentTarget as HTMLTextAreaElement).value)}
                       />
@@ -2001,6 +2023,10 @@ function DiscussionView({
               <p className="kanban-plugin__workspace-hint" data-workspace-hint="agenda-entrypoints" role="note">
                 {text('Add one card from its details, or select several cards on the board and add them to the agenda.')}
               </p>
+              <button type="button" className="kanban-plugin__workspace-primary"
+                data-workspace-action="select-cards-on-board" onClick={onSelectCardsOnBoard}>
+                {text('Select cards on the board')}
+              </button>
             </div>
           )}
         </article>

@@ -1,12 +1,15 @@
-import { TFile } from 'obsidian';
+import { MarkdownRenderer as ObsidianMarkdownRenderer, MarkdownRenderChild } from 'obsidian';
+import type { TFile } from 'obsidian';
 import { h } from 'preact';
 import { useContext, useEffect, useRef, useState } from 'preact/compat';
 
 import { workspaceNoteText } from '../../helpers/workspaceNotes';
 import type { WorkspaceNoteSnapshot } from '../../helpers/workspaceNotes';
-import { parseWorkspaceNotePreview } from '../../helpers/workspaceNotePreview';
+import { isTasksQueryDateControl, parseWorkspaceNotePreview } from '../../helpers/workspaceNotePreview';
 import { t } from '../../lang/helpers';
 import { KanbanContext } from '../context';
+import { BoardNoteLiveEditor } from './BoardNoteLiveEditor';
+import { decorateWorkspaceTasksPreview } from './workspaceTasksPreview';
 
 const text = (key: string) => t(key as never) || key;
 
@@ -38,7 +41,7 @@ export interface BoardNoteDraftSummary {
   notePath: string;
   title: string;
   updatedAt: number;
-  state: 'editing' | 'conflict' | 'orphaned';
+  state: 'editing' | 'conflict' | 'orphaned' | 'error';
 }
 
 export interface BoardNoteStatus {
@@ -66,7 +69,7 @@ interface BoardNoteEditorProps {
   onEdit(file: TFile, path: string): void;
   onDraftChange(path: string, value: string): void;
   onSave(path: string): void;
-  onCancel(path: string): void;
+  onClose(path: string): void;
   onToggleExpanded(): void;
   onResumeDraft(key: string): void;
   onCopyDraft(key: string): void;
@@ -89,7 +92,43 @@ const conflictMessages: Record<string, string> = {
 function draftStateLabel(state: BoardNoteDraftSummary['state']) {
   if (state === 'orphaned') return 'Unavailable';
   if (state === 'conflict') return 'Conflict';
+  if (state === 'error') return 'Could not save';
   return 'Draft';
+}
+
+const MUTATING_TASK_CONTROL_SELECTOR =
+  '.task-list-item-checkbox, .tasks-edit, .tasks-add-update, .tasks-postpone';
+
+function getEventTargetElement(target: EventTarget | null): Element | undefined {
+  const node = target as Node | null;
+  if (!node || typeof node.nodeType !== 'number') return undefined;
+  if (node.nodeType === 1) return node as Element;
+  if (node.nodeType === 3 || node.nodeType === 4) return (node as CharacterData).parentElement ?? undefined;
+  return undefined;
+}
+
+function preventTaskPreviewMutation(event: Event): void {
+  const target = getEventTargetElement(event.target);
+  if (!target?.closest(MUTATING_TASK_CONTROL_SELECTOR) && !isTasksQueryDateControl(target)) return;
+
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+}
+
+function markTaskCheckboxesReadOnly(root: ParentNode): void {
+  const rootNode = root as Node;
+  const controls = [
+    ...(rootNode.nodeType === 1 && (root as Element).matches('.task-list-item-checkbox') ? [root as Element] : []),
+    ...Array.from(root.querySelectorAll('.task-list-item-checkbox')),
+  ];
+
+  controls.forEach((control) => {
+    if (control.tagName !== 'INPUT' || (control as HTMLInputElement).type !== 'checkbox') return;
+    const checkbox = control as HTMLInputElement;
+    checkbox.disabled = true;
+    checkbox.setAttribute('aria-readonly', 'true');
+  });
 }
 
 function SafeMarkdownPreview({ markdown }: { markdown: string }) {
@@ -125,6 +164,111 @@ function SafeMarkdownPreview({ markdown }: { markdown: string }) {
   });
 
   return <div className="kanban-plugin__workspace-note-safe-preview" dir="auto">{blocks}</div>;
+}
+
+function NativeMarkdownPreview({ markdown, sourcePath }: { markdown: string; sourcePath: string }) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const view = useContext(KanbanContext)?.view;
+  const [renderFailed, setRenderFailed] = useState(false);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    let active = true;
+    setRenderFailed(false);
+
+    const ownerDocument = host.ownerDocument;
+    const container = ownerDocument.createElement('div');
+    container.className = 'kanban-plugin__workspace-note-native-preview markdown-preview-view markdown-rendered';
+    container.dir = 'auto';
+    container.setAttribute('data-workspace-note-rendered', '');
+    container.setAttribute('data-workspace-note-source', sourcePath);
+    host.appendChild(container);
+
+    if (!view || !sourcePath) {
+      setRenderFailed(true);
+      return () => {
+        active = false;
+        container.remove();
+      };
+    }
+
+    const renderChild = new MarkdownRenderChild(container);
+    view.addChild(renderChild);
+    let childRemoved = false;
+    const disposeRender = () => {
+      if (!childRemoved) {
+        childRemoved = true;
+        try {
+          view.removeChild(renderChild);
+        } finally {
+          container.remove();
+        }
+      } else {
+        container.remove();
+      }
+    };
+    const failRender = () => {
+      active = false;
+      try {
+        disposeRender();
+      } finally {
+        setRenderFailed(true);
+      }
+    };
+
+    renderChild.registerDomEvent(container, 'click', preventTaskPreviewMutation, { capture: true });
+    renderChild.registerDomEvent(container, 'contextmenu', preventTaskPreviewMutation, { capture: true });
+    renderChild.registerDomEvent(container, 'change', preventTaskPreviewMutation, { capture: true });
+    renderChild.register(decorateWorkspaceTasksPreview(container));
+
+    const MutationObserverClass = ownerDocument.defaultView?.MutationObserver;
+    const observer = MutationObserverClass
+      ? new MutationObserverClass((records) => {
+        records.forEach((record) => {
+          record.addedNodes.forEach((node) => {
+            if (node.nodeType === 1 || node.nodeType === 11) {
+              markTaskCheckboxesReadOnly(node as ParentNode);
+            }
+          });
+        });
+      })
+      : undefined;
+    observer?.observe(container, { childList: true, subtree: true });
+    renderChild.register(() => observer?.disconnect());
+
+    try {
+      void ObsidianMarkdownRenderer.render(view.app, markdown, container, sourcePath, renderChild)
+        .then(() => {
+          if (!active) return;
+          markTaskCheckboxesReadOnly(container);
+        })
+        .catch(() => {
+          if (!active) return;
+          failRender();
+        });
+    } catch {
+      failRender();
+    }
+
+    return () => {
+      active = false;
+      disposeRender();
+    };
+  }, [markdown, sourcePath, view]);
+
+  return (
+    <>
+      <div ref={hostRef} className="kanban-plugin__workspace-note-native-host" />
+      {renderFailed && (
+        <div className="kanban-plugin__workspace-note-preview-fallback">
+          <SafeMarkdownPreview markdown={markdown} />
+          <p role="status">{text('A simplified view of the note is shown.')}</p>
+        </div>
+      )}
+    </>
+  );
 }
 
 export function BoardNoteDraftList({
@@ -193,7 +337,7 @@ export function BoardNoteEditor({
   onEdit,
   onDraftChange,
   onSave,
-  onCancel,
+  onClose,
   onToggleExpanded,
   onResumeDraft,
   onCopyDraft,
@@ -205,43 +349,25 @@ export function BoardNoteEditor({
   onPreview,
 }: BoardNoteEditorProps) {
   const editorRef = useRef<HTMLTextAreaElement>(null);
-  const keyboardScope = useContext(KanbanContext)?.view.scope;
-  const saveFromEditor = useRef<() => void>(() => {});
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const focusStateRef = useRef({ path: '', editing: false });
   const [showQuickPreview, setShowQuickPreview] = useState(false);
-  const [editorMode, setEditorMode] = useState<'markdown' | 'preview'>('markdown');
+  const [editorMode, setEditorMode] = useState<'markdown' | 'live'>('live');
+  const [liveEditorUnavailable, setLiveEditorUnavailable] = useState(false);
   const [comparedDraftKey, setComparedDraftKey] = useState('');
   const selectedChoice = files.find((choice) => choice.path === selectedPath);
   const hasUnsavedChanges = !!draft?.snapshot && draft.text !== workspaceNoteText(draft.snapshot.markdown);
   const isReconciling = draft?.textBeforeReconcile !== undefined && !!draft.snapshot && !conflict;
-  const wouldReplaceLatest = isReconciling && hasUnsavedChanges && draft.text === draft.textBeforeReconcile;
+  const wouldReplaceLatest = isReconciling && hasUnsavedChanges;
   const isEditing = !!selectedChoice && !!draft?.editing;
-  const noteState = hasUnsavedChanges ? 'draft' : draft?.status === 'saved' ? 'saved' : undefined;
-  const quickLines = showQuickPreview && !isEditing ? previewText?.split(/\r?\n/, 15) : undefined;
-  const quickPreviewTruncated = !!quickLines && quickLines.length > 14;
-  const renderedPreview = quickPreviewTruncated ? `${quickLines.slice(0, 14).join('\n')}\n…` : previewText;
+  const noteState = conflict ? { kind: 'paused', label: 'Autosave paused' }
+    : draft?.status === 'error' && draft.snapshot ? { kind: 'error', label: 'Could not save' }
+    : draft?.saving || (isEditing && hasUnsavedChanges && !isReconciling) ? { kind: 'saving', label: 'Saving note…' }
+    : hasUnsavedChanges ? { kind: 'draft', label: 'Unsaved changes' }
+    : draft?.snapshot || draft?.status === 'saved' ? { kind: 'saved', label: 'Saved' }
+    : undefined;
   const isCompared = !!conflict && comparedDraftKey === conflict.key;
   const saveDisabled = !draft?.snapshot || draft.loading || draft.saving || !!conflict;
-  saveFromEditor.current = () => {
-    if (selectedChoice && !saveDisabled && !wouldReplaceLatest) onSave(selectedChoice.path);
-  };
-
-  useEffect(() => {
-    const editor = editorRef.current;
-    if (!keyboardScope || !editor || !isEditing || editorMode !== 'markdown') return;
-
-    // Handle Mod+Enter before Obsidian's global keymap consumes it.
-    const binding = keyboardScope.register(['Mod'], 'Enter', (event) => {
-      if (
-        event.target !== editor || editor.ownerDocument.activeElement !== editor ||
-        event.isComposing || event.keyCode === 229
-      ) return;
-      saveFromEditor.current();
-      return false;
-    });
-    return () => keyboardScope.unregister(binding);
-  }, [keyboardScope, isEditing, editorMode, selectedPath]);
 
   useEffect(() => {
     if (isEditing && editorMode === 'markdown' && !draft?.loading) {
@@ -260,12 +386,17 @@ export function BoardNoteEditor({
 
   useEffect(() => {
     setShowQuickPreview(false);
-    setEditorMode('markdown');
+    setLiveEditorUnavailable(false);
   }, [selectedPath]);
+
+  useEffect(() => {
+    if (isEditing) setShowQuickPreview(false);
+  }, [isEditing]);
 
   const openPreview = () => {
     if (isEditing) {
-      setEditorMode('preview');
+      setLiveEditorUnavailable(false);
+      setEditorMode('live');
       return;
     }
     const shouldOpen = !showQuickPreview;
@@ -276,7 +407,8 @@ export function BoardNoteEditor({
   };
 
   const resumeDraft = (key: string) => {
-    setEditorMode('markdown');
+    setLiveEditorUnavailable(false);
+    setEditorMode('live');
     onResumeDraft(key);
   };
 
@@ -291,8 +423,8 @@ export function BoardNoteEditor({
           <h3>
             {text('Working note')}
             {selectedChoice && noteState && (
-              <small data-workspace-note-state={noteState}>
-                {' \u00b7 '}{text(noteState === 'draft' ? 'Unsaved changes' : 'Saved')}
+              <small data-workspace-note-state={noteState.kind} role="status">
+                {' \u00b7 '}{text(noteState.label)}
               </small>
             )}
           </h3>
@@ -318,7 +450,10 @@ export function BoardNoteEditor({
                 data-workspace-note-action="add-task"
                 disabled={draft?.loading || draft?.saving || draft?.status === 'orphaned'}
                 onClick={() => {
-                  setEditorMode('markdown');
+                  if (!isEditing) {
+                    setLiveEditorUnavailable(false);
+                    setEditorMode('live');
+                  }
                   onAddTask(selectedChoice.path);
                 }}
               >
@@ -361,7 +496,7 @@ export function BoardNoteEditor({
                 aria-expanded={showQuickPreview}
                 onClick={openPreview}
               >
-                {text(showQuickPreview ? 'Hide preview' : 'Show preview')}
+                {text(showQuickPreview ? 'Hide preview' : 'Preview')}
               </button>
               <button
                 ref={editButtonRef}
@@ -369,7 +504,8 @@ export function BoardNoteEditor({
                 data-workspace-note-action="edit"
                 disabled={draft?.loading || draft?.saving || draft?.status === 'orphaned'}
                 onClick={() => {
-                  setEditorMode('markdown');
+                  setLiveEditorUnavailable(false);
+                  setEditorMode('live');
                   onEdit(selectedChoice.file, selectedChoice.path);
                 }}
               >
@@ -385,10 +521,7 @@ export function BoardNoteEditor({
               ) : previewText === undefined ? (
                 <p>{text('Note preview is unavailable.')}</p>
               ) : (
-                <SafeMarkdownPreview markdown={renderedPreview || ''} />
-              )}
-              {quickPreviewTruncated && (
-                <small>{text('Preview shows the first 14 lines.')}</small>
+                <NativeMarkdownPreview markdown={previewText} sourcePath={selectedChoice.file.path} />
               )}
             </div>
           )}
@@ -408,13 +541,19 @@ export function BoardNoteEditor({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={editorMode === 'preview'}
+                  aria-selected={editorMode === 'live'}
                   data-workspace-note-action="preview"
                   onClick={openPreview}
                 >
-                  {text('Preview')}
+                  {text('Rendered view')}
                 </button>
               </div>
+
+              {liveEditorUnavailable && (
+                <p className="kanban-plugin__workspace-note-live-editor-status" role="status">
+                  {text('Live editing is unavailable. Continue in Markdown.')}
+                </p>
+              )}
 
               <label className="kanban-plugin__workspace-note-editor-label" hidden={editorMode !== 'markdown'}>
                 <span>{text('Note content')}</span>
@@ -425,7 +564,7 @@ export function BoardNoteEditor({
                   data-workspace-note-editor
                   aria-label={text('Note content')}
                   value={draft?.text || ''}
-                  disabled={draft?.loading || draft?.saving}
+                  disabled={draft?.loading || draft?.status === 'orphaned'}
                   onInput={(event) => onDraftChange(selectedChoice.path, (event.currentTarget as HTMLTextAreaElement).value)}
                   onKeyDown={(event) => {
                     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
@@ -433,24 +572,22 @@ export function BoardNoteEditor({
                       event.stopPropagation();
                       return;
                     }
-                    if (
-                      event.key === 'Enter' &&
-                      (event.ctrlKey || event.metaKey) &&
-                      !event.isComposing &&
-                      event.keyCode !== 229 &&
-                      !event.defaultPrevented
-                    ) {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      saveFromEditor.current();
-                    }
                   }}
                 />
               </label>
-              {editorMode === 'preview' && (
-                <div className="kanban-plugin__workspace-note-preview" data-workspace-note-preview>
-                  <SafeMarkdownPreview markdown={draft?.text || ''} />
-                </div>
+              {!liveEditorUnavailable && !draft?.loading && (
+                <BoardNoteLiveEditor
+                  markdown={draft?.text || ''}
+                  sourcePath={selectedChoice.file.path}
+                  label={text('Rendered view')}
+                  visible={editorMode === 'live'}
+                  disabled={draft?.status === 'orphaned'}
+                  onChange={(value) => onDraftChange(selectedChoice.path, value)}
+                  onUnavailable={() => {
+                    setLiveEditorUnavailable(true);
+                    setEditorMode('markdown');
+                  }}
+                />
               )}
 
               {isReconciling && draft.snapshot && (
@@ -460,23 +597,34 @@ export function BoardNoteEditor({
                 </details>
               )}
 
-              <div className="kanban-plugin__workspace-note-actions kanban-plugin__workspace-note-savebar">
+              <div className="kanban-plugin__workspace-note-actions kanban-plugin__workspace-note-editor-footer">
+                {wouldReplaceLatest && (
+                  <button
+                    type="button"
+                    className="mod-cta"
+                    data-workspace-note-action="replace-note-with-draft"
+                    disabled={saveDisabled}
+                    onClick={() => onSave(selectedChoice.path)}
+                  >
+                    {text('Replace note with draft')}
+                  </button>
+                )}
+                {draft?.status === 'error' && draft.snapshot && isEditing && (
+                  <button
+                    type="button"
+                    data-workspace-note-action="retry-save"
+                    disabled={saveDisabled}
+                    onClick={() => onSave(selectedChoice.path)}
+                  >
+                    {text('Retry save')}
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="mod-cta"
-                  data-workspace-note-action="save"
-                  disabled={saveDisabled}
-                  onClick={() => onSave(selectedChoice.path)}
+                  data-workspace-note-action="close-editor"
+                  onClick={() => onClose(selectedChoice.path)}
                 >
-                  {text(draft?.saving ? 'Saving note…' : wouldReplaceLatest ? 'Replace note with draft' : 'Save')}
-                </button>
-                <button
-                  type="button"
-                  data-workspace-note-action="cancel"
-                  disabled={draft?.saving}
-                  onClick={() => onCancel(selectedChoice.path)}
-                >
-                  {text('Cancel')}
+                  {text('Close editor')}
                 </button>
               </div>
             </>

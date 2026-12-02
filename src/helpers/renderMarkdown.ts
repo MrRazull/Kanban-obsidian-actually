@@ -44,9 +44,11 @@ export function bindMarkdownEvents(view: KanbanView) {
     const href = el.getAttr('data-href') || el.getAttr('href');
     if (!href) return null;
 
+    const notePreview = el.closest<HTMLElement>('[data-workspace-note-source]');
     return {
       href,
       displayText: el.getText().trim(),
+      sourcePath: notePreview?.dataset.workspaceNoteSource || view.file.path,
     };
   };
 
@@ -57,7 +59,7 @@ export function bindMarkdownEvents(view: KanbanView) {
     if (!link) return;
 
     evt.preventDefault();
-    app.workspace.openLinkText(link.href, view.file.path, Keymap.isModEvent(evt));
+    app.workspace.openLinkText(link.href, link.sourcePath, Keymap.isModEvent(evt));
   };
 
   contentEl.on('click', 'a.internal-link', onLinkClick);
@@ -71,7 +73,7 @@ export function bindMarkdownEvents(view: KanbanView) {
 
     const menu = new Menu();
     (menu as any).addSections(['title', 'open', 'action', 'view', 'info', '', 'danger']);
-    (app.workspace as any).handleLinkContextMenu(menu, link.href, view.file.path);
+    (app.workspace as any).handleLinkContextMenu(menu, link.href, link.sourcePath);
     menu.showAtMouseEvent(evt);
   });
   contentEl.on('mouseover', 'a.internal-link', (evt: MouseEvent, targetEl: HTMLElement) => {
@@ -83,7 +85,7 @@ export function bindMarkdownEvents(view: KanbanView) {
       hoverParent: view,
       targetEl,
       linktext: link.href,
-      sourcePath: view.file.path,
+      sourcePath: link.sourcePath,
     });
   });
   contentEl.on('click', 'a.external-link', (evt: MouseEvent, targetEl: HTMLElement) => {

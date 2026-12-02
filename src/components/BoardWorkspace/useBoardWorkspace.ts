@@ -158,13 +158,17 @@ export function useBoardWorkspace(
     setSession((current) => current.isOpen ? { ...current, isOpen: false, detailsOnly: false } : current);
   }, [enabled]);
 
-  const open = useCallback((itemId: string, origin: HTMLElement) => {
-    if (!enabled) return;
-
+  const captureOrigin = useCallback((origin: HTMLElement) => {
     originRef.current = origin;
     originBoardFileRef.current = boardFileRef.current;
     originBoardViewRef.current = viewRef.current;
     scrollPositionsRef.current = captureScrollPositions(origin);
+  }, []);
+
+  const open = useCallback((itemId: string, origin: HTMLElement) => {
+    if (!enabled) return;
+
+    captureOrigin(origin);
     setSession((current) => ({
       ...current,
       isOpen: true,
@@ -172,7 +176,7 @@ export function useBoardWorkspace(
       view: 'details',
       detailsOnly: false,
     }));
-  }, [boardFileRef, enabled]);
+  }, [captureOrigin, enabled]);
 
   const openCapturedDetails = useCallback((itemId: string, detailsOnly: boolean) => {
     if (!enabled && !detailsOnly) return;
@@ -196,28 +200,39 @@ export function useBoardWorkspace(
       originBoardViewRef.current !== viewRef.current
     ) return;
     const positions = scrollPositionsRef.current;
-    const ownerWindow = origin?.ownerDocument.defaultView || window;
+    const activeView = viewRef.current;
+    const activeFile = boardFileRef.current;
+    const ownerWindow = activeView.containerEl.ownerDocument.defaultView || window;
     ownerWindow.requestAnimationFrame(() => {
+      if (viewRef.current !== activeView || boardFileRef.current !== activeFile ||
+          getScopedSession(activeView, activeFile, boardPathRef.current).session.isOpen) return;
       positions.forEach(({ element, top, left }) => {
         if (!element.isConnected) return;
         element.scrollTop = top;
         element.scrollLeft = left;
       });
 
-      if (origin?.isConnected) origin.focus({ preventScroll: true });
+      if (origin?.isConnected) {
+        origin.focus({ preventScroll: true });
+        if (origin.ownerDocument.activeElement === origin) return;
+      }
+      activeView.containerEl.querySelector<HTMLElement>('[data-workspace-discussion-toggle]')
+        ?.focus({ preventScroll: true });
     });
   }, []);
 
-  const openDiscussion = useCallback(() => {
+  const openDiscussion = useCallback((itemId?: string, origin?: HTMLElement) => {
     if (!enabled) return;
+    if (origin) captureOrigin(origin);
     setSession((current) => ({
       ...current,
       isOpen: true,
       view: 'discussion',
       detailsOnly: false,
-      topicItemId: current.topicItemId || current.agenda[0]?.itemId || null,
+      topicItemId: current.agenda.find((entry) => entry.itemId === itemId)?.itemId ||
+        current.topicItemId || current.agenda[0]?.itemId || null,
     }));
-  }, [enabled]);
+  }, [captureOrigin, enabled]);
 
   const openDetails = useCallback((itemId?: string) => {
     if (!enabled) return;
@@ -276,8 +291,10 @@ export function useBoardWorkspace(
   }, []);
 
   const addSelectedToAgendaAndOpenDiscussion = useCallback((
-    items: readonly Pick<BoardAgendaItem, 'itemId' | 'title' | 'laneTitle'>[]
+    items: readonly Pick<BoardAgendaItem, 'itemId' | 'title' | 'laneTitle'>[],
+    origin?: HTMLElement
   ) => {
+    if (origin) captureOrigin(origin);
     let addedCount = 0;
     setSession((current) => {
       const agenda = current.agenda.slice();
@@ -312,7 +329,7 @@ export function useBoardWorkspace(
       };
     });
     return addedCount;
-  }, [setSession]);
+  }, [captureOrigin, setSession]);
 
   const removeFromAgenda = useCallback((itemId: string) => {
     setSession((current) => {

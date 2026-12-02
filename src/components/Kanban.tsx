@@ -177,6 +177,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   const boardStyle = normalizeBoardStyle(stateManager.useSetting('board-style'));
   const workflowUi = stateManager.useSetting('board-workflow-ui') === true;
   const workspace = useBoardWorkspace(view, view.file, filePath, workflowUi);
+  const discussionToggleRef = useRef<HTMLButtonElement>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const boardScrollRootRef = useRef<HTMLDivElement>(null);
@@ -264,6 +265,15 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
     }
   }, []);
 
+  const selectCardsOnBoard = () => {
+    workspace.close(false);
+    changeBulkSelectionMode(true);
+    view.containerEl.ownerDocument.defaultView?.requestAnimationFrame(() => {
+      const firstCard = view.containerEl.querySelector<HTMLInputElement>('.kanban-w2-bulk-card-checkbox');
+      (firstCard || discussionToggleRef.current)?.focus();
+    });
+  };
+
   const performBulkAction = useCallback(async (action: BulkCardAction) => {
     if (bulkActionInProgressRef.current || !selectedCardIds.size) return;
     bulkActionInProgressRef.current = true;
@@ -316,7 +326,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   const addSelectedToAgenda = useCallback(() => {
     if (!workflowUi || bulkActionBusy || selectedAgendaCandidates.length === 0) return;
 
-    workspace.addSelectedToAgendaAndOpenDiscussion(selectedAgendaCandidates);
+    workspace.addSelectedToAgendaAndOpenDiscussion(selectedAgendaCandidates, discussionToggleRef.current ?? undefined);
     changeBulkSelectionMode(false);
   }, [
     bulkActionBusy,
@@ -1041,9 +1051,11 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
               {workflowUi && (
                 <button
                   type="button"
+                  ref={discussionToggleRef}
+                  data-workspace-discussion-toggle
                   className={c('workspace-discussion-toggle')}
                   aria-pressed={workspace.isOpen && workspace.view === 'discussion'}
-                  onClick={workspace.openDiscussion}
+                  onClick={(event) => workspace.openDiscussion(undefined, event.currentTarget)}
                 >
                   {t(workspace.agendaCount && !workspace.isOpen ? 'Continue discussion' : 'Discussion')}
                   {workspace.agendaCount > 0 && <span className={c('workspace-agenda-count')}>{workspace.agendaCount}</span>}
@@ -1103,6 +1115,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
                   items={workspaceItems}
                   getSource={getWorkspaceSource}
                   onReturnToCard={returnToWorkspaceCard}
+                  onSelectCardsOnBoard={selectCardsOnBoard}
                   capturedContext={capturedCardContext ? {
                     itemId: capturedCardContext.itemId,
                     detailsOnly: capturedCardContext.options.detailsOnly === true,

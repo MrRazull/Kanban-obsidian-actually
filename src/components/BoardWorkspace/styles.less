@@ -132,6 +132,18 @@
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
+.kanban-plugin__workspace-header-main {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.65rem;
+  width: 100%;
+}
+
+.kanban-plugin__workspace-header-main button {
+  flex: none;
+}
+
 .kanban-plugin__workspace-eyebrow {
   margin: 0;
   color: var(--text-muted);
@@ -494,9 +506,55 @@
   background: var(--background-primary);
 }
 
+.kanban-plugin__workspace-note-live-editor {
+  min-width: 0;
+  min-height: 12rem;
+  max-height: 42vh;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+}
+
+.kanban-plugin__workspace-note-live-editor .markdown-source-view,
+.kanban-plugin__workspace-note-live-editor .cm-editor,
+.kanban-plugin__workspace-note-live-editor .cm-scroller {
+  min-height: 12rem;
+  max-height: 42vh;
+}
+
+.kanban-plugin__workspace-note-live-editor .cm-editor {
+  background: var(--background-primary);
+}
+
+.kanban-plugin__workspace-note-live-editor .tasks-edit,
+.kanban-plugin__workspace-note-live-editor .tasks-add-update,
+.kanban-plugin__workspace-note-live-editor .tasks-postpone {
+  display: none !important;
+}
+
+.kanban-plugin__workspace-note-live-editor-status {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-smaller);
+}
+
 .kanban-plugin__workspace-note-editor-label[hidden],
+.kanban-plugin__workspace-note-live-editor[hidden],
 .kanban-plugin__workspace-note-preview[hidden] {
   display: none;
+}
+
+.kanban-plugin__workspace-note-native-preview {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.kanban-plugin__workspace-note-native-preview > :first-child {
+  margin-top: 0;
+}
+
+.kanban-plugin__workspace-note-native-preview > :last-child {
+  margin-bottom: 0;
 }
 
 .kanban-plugin__workspace-note-safe-preview {
@@ -529,6 +587,33 @@
   font-family: var(--font-monospace);
 }
 
+.kanban-plugin__workspace-note-preview-fallback > [role="status"] {
+  margin: 0.75em 0 0;
+  color: var(--text-muted);
+  font-size: var(--font-smaller);
+}
+
+.kanban-plugin__workspace-note-native-preview .task-list-item-checkbox[aria-readonly="true"] {
+  cursor: default;
+}
+
+.kanban-plugin__workspace-note-native-preview .tasks-edit,
+.kanban-plugin__workspace-note-native-preview .tasks-add-update,
+.kanban-plugin__workspace-note-native-preview .tasks-postpone {
+  display: none !important;
+}
+
+[data-workspace-tasks-readonly] {
+  display: block;
+  color: var(--text-muted);
+}
+
+[data-workspace-tasks-open-source] {
+  margin-inline-start: 0.5em;
+  max-width: 100%;
+  white-space: normal;
+}
+
 .kanban-plugin__workspace-note-preview > :first-child,
 .kanban-plugin__workspace-note-preview .markdown-preview-view > :first-child {
   margin-top: 0;
@@ -549,10 +634,12 @@
   color: var(--text-muted);
 }
 
-.kanban-plugin__workspace-note-savebar {
+.kanban-plugin__workspace-note-editor-footer {
   position: sticky;
   bottom: 0;
   z-index: 2;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   padding: 0.5rem 0 0.25rem;
   border-top: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
@@ -1067,6 +1154,28 @@
   font-size: var(--h3-size);
 }
 
+.kanban-plugin__workspace-summary-note-actions {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+  margin: 0.6rem 0;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  overflow-wrap: anywhere;
+}
+
+.kanban-plugin__workspace-summary-note-actions > label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.kanban-plugin__workspace-summary-note-actions input {
+  width: min(100%, 22rem);
+}
+
 .kanban-plugin__workspace-summary-list {
   display: grid;
   gap: 0.65rem;
@@ -1146,6 +1255,10 @@
 
 .kanban-plugin__workspace-empty {
   padding: 0.75rem 0.5rem;
+}
+
+.kanban-plugin__workspace-discussion-grid.is-empty {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .kanban-plugin__workspace-live {

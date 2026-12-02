@@ -46,13 +46,14 @@ export interface BoardWorkspaceController {
   open(itemId: string, origin: HTMLElement): void;
   openCapturedDetails(itemId: string, detailsOnly: boolean): void;
   close(restoreFocus?: boolean): void;
-  openDiscussion(): void;
+  openDiscussion(itemId?: string, origin?: HTMLElement): void;
   openDetails(itemId?: string): void;
   showSummary(): void;
   backToDiscussion(): void;
   addToAgenda(itemId: string, title: string, laneTitle: string): void;
   addSelectedToAgendaAndOpenDiscussion(
-    items: readonly Pick<BoardAgendaItem, 'itemId' | 'title' | 'laneTitle'>[]
+    items: readonly Pick<BoardAgendaItem, 'itemId' | 'title' | 'laneTitle'>[],
+    origin?: HTMLElement
   ): number;
   removeFromAgenda(itemId: string): void;
   updateAgendaSnapshot(itemId: string, title: string, laneTitle: string): void;
@@ -73,6 +74,7 @@ export interface BoardWorkspaceProps {
   getSource: BoardWorkspaceSourceReader;
   /** Parent reveals the exact parsed item, bypassing filters when needed. */
   onReturnToCard(itemId: string): void;
+  onSelectCardsOnBoard(): void;
   capturedContext?: {
     itemId: string;
     detailsOnly: boolean;

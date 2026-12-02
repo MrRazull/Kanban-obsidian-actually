@@ -1,5 +1,10 @@
 type TaskItem = { checked: boolean; text: string };
 
+export function isTasksQueryDateControl(target?: Element | null): boolean {
+  const date = target?.closest?.('.task-created, .task-start, .task-scheduled, .task-due, .task-done, .task-cancelled');
+  return !!date?.closest('.plugin-tasks-query-result');
+}
+
 type PreviewBlock =
   | { kind: 'heading'; level: number; text: string }
   | { kind: 'rule' }

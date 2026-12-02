@@ -26,6 +26,7 @@ const entries = {
   cardLinks: 'src/helpers/cardLinks.ts',
   noteBlocks: 'src/helpers/noteBlocks.ts',
   workspaceNotePreview: 'src/helpers/workspaceNotePreview.ts',
+  workspaceNoteAutosave: 'src/components/BoardWorkspace/workspaceNoteAutosave.ts',
   entityClone: 'src/helpers/entityClone.ts',
   linkTargets: 'src/helpers/linkTargets.ts',
   promiseQueue: 'src/helpers/promiseQueue.ts',
@@ -48,6 +49,7 @@ const entries = {
   ScrollStateManager: 'src/dnd/managers/ScrollStateManager.ts',
   sourceDocument: 'src/parsers/sourceDocument.ts',
   agendaOrder: 'src/components/BoardWorkspace/agendaOrder.ts',
+  discussionSummaryMarkdown: 'src/components/BoardWorkspace/discussionSummaryMarkdown.ts',
 };
 
 await build({

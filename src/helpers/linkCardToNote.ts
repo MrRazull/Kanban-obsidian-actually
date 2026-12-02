@@ -129,7 +129,7 @@ export function registerWorkspaceNoteDraftGuard(
   return () => guards.delete(token);
 }
 
-function hasWorkspaceNoteDraft(app: App, file: TFile): boolean {
+export function hasWorkspaceNoteDraft(app: App, file: TFile): boolean {
   const guards = noteDraftGuards.get(app)?.get(file);
   if (!guards) return false;
   for (const [token, board] of guards) {
@@ -156,7 +156,7 @@ export function isSuggestableNote(file: TFile): boolean {
   return true;
 }
 
-class NotePickerModal extends FuzzySuggestModal<TFile> {
+export class NotePickerModal extends FuzzySuggestModal<TFile> {
   private readonly onPick: (file: TFile) => void;
   private readonly candidates?: TFile[];
   private readonly onCancel?: () => void;
@@ -365,7 +365,7 @@ function readLiveCardTitleRaw(stateManager: StateManager, cardId: string): Promi
   });
 }
 
-function isWorkspaceNote(app: App, boardFile: TFile, file: TFile): boolean {
+export function isWorkspaceNote(app: App, boardFile: TFile, file: TFile): boolean {
   if (!isSuggestableNote(file) || file.path === boardFile.path) return false;
   return !isKanbanBoard(app, file);
 }
@@ -566,7 +566,7 @@ function showF2Refusal(app: App, choice: TargetChoice | F2Result): void {
   else if (reason === 'no-regular-linked-note' || reason === 'selected-target-is-not-a-live-card-link') {
     new Notice(t('Linked note was not found or is not a regular note'));
   } else if (reason === 'workspace-draft-open') {
-    new Notice(t('The selected note has an open draft. Save or cancel editing before adding a dated entry.'));
+    new Notice(t('Finish editing the selected note before adding a dated entry.'));
   } else if (reason === 'native-editor-conflict') {
     new Notice(t('The note changed in the native editor while this draft was open.'));
   } else if (reason === 'unsafe-location') {
@@ -632,7 +632,7 @@ export async function addDatedEntryToLinkedNote(options: AddDatedEntryOptions): 
     try {
       const assertNoDraft = () => {
         if (!hasWorkspaceNoteDraft(app, target)) return;
-        throw new F2ActionError('workspace-draft-open', t('The selected note has an open draft. Save or cancel editing before adding a dated entry.'));
+        throw new F2ActionError('workspace-draft-open', t('Finish editing the selected note before adding a dated entry.'));
       };
       assertNoDraft();
       const snapshot = await readWorkspaceNote(app, target);
