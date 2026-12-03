@@ -351,8 +351,10 @@ export function BoardNoteEditor({
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const focusStateRef = useRef({ path: '', editing: false });
+  const focusMarkdownRef = useRef(false);
   const [showQuickPreview, setShowQuickPreview] = useState(false);
   const [editorMode, setEditorMode] = useState<'markdown' | 'live'>('live');
+  const [focusLiveEditorRequest, setFocusLiveEditorRequest] = useState({ sequence: 0, path: '' });
   const [liveEditorUnavailable, setLiveEditorUnavailable] = useState(false);
   const [comparedDraftKey, setComparedDraftKey] = useState('');
   const selectedChoice = files.find((choice) => choice.path === selectedPath);
@@ -368,9 +370,11 @@ export function BoardNoteEditor({
     : undefined;
   const isCompared = !!conflict && comparedDraftKey === conflict.key;
   const saveDisabled = !draft?.snapshot || draft.loading || draft.saving || !!conflict;
+  const failedToLoad = draft?.status === 'error' && draft.statusMessage === text('Could not load the note.');
 
   useEffect(() => {
-    if (isEditing && editorMode === 'markdown' && !draft?.loading) {
+    if (focusMarkdownRef.current && isEditing && editorMode === 'markdown' && !draft?.loading) {
+      focusMarkdownRef.current = false;
       editorRef.current?.focus({ preventScroll: true });
       editorRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
@@ -387,6 +391,8 @@ export function BoardNoteEditor({
   useEffect(() => {
     setShowQuickPreview(false);
     setLiveEditorUnavailable(false);
+    setEditorMode('live');
+    focusMarkdownRef.current = false;
   }, [selectedPath]);
 
   useEffect(() => {
@@ -454,6 +460,12 @@ export function BoardNoteEditor({
                     setLiveEditorUnavailable(false);
                     setEditorMode('live');
                   }
+                  if (!isEditing || editorMode === 'live') {
+                    setFocusLiveEditorRequest((request) => ({
+                      sequence: request.sequence + 1,
+                      path: selectedChoice.path,
+                    }));
+                  }
                   onAddTask(selectedChoice.path);
                 }}
               >
@@ -501,7 +513,7 @@ export function BoardNoteEditor({
               <button
                 ref={editButtonRef}
                 type="button"
-                data-workspace-note-action="edit"
+                data-workspace-note-action={failedToLoad ? 'retry-load' : 'edit'}
                 disabled={draft?.loading || draft?.saving || draft?.status === 'orphaned'}
                 onClick={() => {
                   setLiveEditorUnavailable(false);
@@ -509,7 +521,7 @@ export function BoardNoteEditor({
                   onEdit(selectedChoice.file, selectedChoice.path);
                 }}
               >
-                {text('Edit')}
+                {text(failedToLoad ? 'Retry loading note' : 'Edit')}
               </button>
             </div>
           )}
@@ -534,7 +546,10 @@ export function BoardNoteEditor({
                   role="tab"
                   aria-selected={editorMode === 'markdown'}
                   data-workspace-note-action="markdown"
-                  onClick={() => setEditorMode('markdown')}
+                  onClick={() => {
+                    focusMarkdownRef.current = true;
+                    setEditorMode('markdown');
+                  }}
                 >
                   {text('Markdown')}
                 </button>
@@ -581,6 +596,8 @@ export function BoardNoteEditor({
                   sourcePath={selectedChoice.file.path}
                   label={text('Rendered view')}
                   visible={editorMode === 'live'}
+                  focusRequest={focusLiveEditorRequest.sequence}
+                  focusRequestPath={focusLiveEditorRequest.path}
                   disabled={draft?.status === 'orphaned'}
                   onChange={(value) => onDraftChange(selectedChoice.path, value)}
                   onUnavailable={() => {
@@ -609,7 +626,7 @@ export function BoardNoteEditor({
                     {text('Replace note with draft')}
                   </button>
                 )}
-                {draft?.status === 'error' && draft.snapshot && isEditing && (
+                {draft?.status === 'error' && draft.snapshot && isEditing && !failedToLoad && (
                   <button
                     type="button"
                     data-workspace-note-action="retry-save"
@@ -619,6 +636,17 @@ export function BoardNoteEditor({
                     {text('Retry save')}
                   </button>
                 )}
+                {draft?.status === 'error' && draft.snapshot && isEditing &&
+                  draft.statusMessage === text('Could not load the note.') && (
+                    <button
+                      type="button"
+                      data-workspace-note-action="retry-load"
+                      disabled={draft.loading || draft.saving}
+                      onClick={() => onEdit(selectedChoice.file, selectedChoice.path)}
+                    >
+                      {text('Retry loading note')}
+                    </button>
+                  )}
                 <button
                   type="button"
                   data-workspace-note-action="close-editor"

@@ -345,6 +345,7 @@ export function BoardWorkspace({
   const [workspaceNoteSelections, setWorkspaceNoteSelections] = useState<Record<string, TFile | undefined>>({});
   const [workspaceNoteFilesByCard, setWorkspaceNoteFilesByCard] = useState<Record<string, BoardNoteFileChoice>>({});
   const [workspaceNoteStatuses, setWorkspaceNoteStatuses] = useState<Record<string, BoardNoteStatus>>({});
+  const autoOpenedWorkspaceNoteRef = useRef('');
   const [workspaceNotePreview, setWorkspaceNotePreview] = useState<{
     file: TFile; path: string; text?: string; loading: boolean;
   } | null>(null);
@@ -750,21 +751,38 @@ export function BoardWorkspace({
   ): Promise<WorkspaceNoteDraftRecord | undefined> => {
     if (file.path !== path || !isLiveNoteFile(app, file)) return undefined;
 
-    const current = draftForFile(file);
+    let current = draftForFile(file);
     if (current?.loading) return undefined;
     if (current?.status === 'orphaned') return undefined;
     if (current?.snapshot) {
       const owner = itemsByIdRef.current.get(current.cardId)?.item || item;
-      const next = guardDraft({
-        ...current,
+      const reopen = (draft: WorkspaceNoteDraftRecord) => guardDraft({
+        ...draft,
         cardId: owner.id,
         cardIdentity: cardIdentity(owner),
         cardTitleRaw: owner.data.titleRaw,
         editing: true,
         updatedAt: Date.now(),
       });
-      putDraft(next);
-      return next;
+      if (current.status === 'conflict' || current.saving || draftHasChanges(current) ||
+          current.textBeforeReconcile !== undefined) {
+        const next = reopen(current);
+        putDraft(next);
+        return next;
+      }
+
+      // Only a clean, idle draft needs a fresh read when the user returns to its card.
+      await flushWorkspaceNoteAutosave(current.key);
+      const stable = getDraft(current.key);
+      if (!stable) return undefined;
+      if (stable.status === 'orphaned') return stable;
+      if (stable.status === 'conflict' || stable.saving ||
+          draftHasChanges(stable) || stable.textBeforeReconcile !== undefined) {
+        const next = reopen(stable);
+        putDraft(next);
+        return next;
+      }
+      current = stable;
     }
 
     const pending = guardDraft({
@@ -775,7 +793,7 @@ export function BoardWorkspace({
       cardTitleRaw: item.data.titleRaw,
       notePath: path,
       file,
-      text: '',
+      text: current?.snapshot ? current.text : '',
       editing: true,
       loading: true,
       saving: false,
@@ -789,6 +807,11 @@ export function BoardWorkspace({
       const snapshot = await readWorkspaceNote(app, file);
       const latest = getDraft(pending.key);
       if (!latest?.loading) return undefined;
+      if (!isLiveNoteFile(app, latest.file)) {
+        const unavailable = unavailableDraft(app, latest);
+        putDraft(unavailable);
+        return unavailable;
+      }
       const next = guardDraft({
         ...latest,
         notePath: snapshot.path,
@@ -803,6 +826,11 @@ export function BoardWorkspace({
     } catch {
       const latest = getDraft(pending.key);
       if (!latest?.loading) return undefined;
+      if (!isLiveNoteFile(app, latest.file)) {
+        const unavailable = unavailableDraft(app, latest);
+        putDraft(unavailable);
+        return unavailable;
+      }
       latest.releaseDraftGuard?.();
       putDraft({
         ...latest,
@@ -815,6 +843,19 @@ export function BoardWorkspace({
       return undefined;
     }
   };
+
+  const autoOpenKey = workspace.isOpen && workspace.view === 'details' && activeItem && selectedWorkspaceNote
+    ? `${boardFile.path}\u0000${activeItem.id}\u0000${selectedWorkspaceNote.path}`
+    : '';
+  useEffect(() => {
+    if (!autoOpenKey) {
+      autoOpenedWorkspaceNoteRef.current = '';
+      return;
+    }
+    if (autoOpenedWorkspaceNoteRef.current === autoOpenKey || !activeItem || !selectedWorkspaceNote) return;
+    autoOpenedWorkspaceNoteRef.current = autoOpenKey;
+    void editWorkspaceNote(activeItem, selectedWorkspaceNote.path, selectedWorkspaceNote.file);
+  }, [autoOpenKey, activeItem, selectedWorkspaceNote, editWorkspaceNote]);
 
   const recordWorkspaceNoteSave = (draft: WorkspaceNoteDraftRecord, snapshot: WorkspaceNoteSnapshot) => {
     const clean = workspaceNoteText(snapshot.markdown) === draft.text;

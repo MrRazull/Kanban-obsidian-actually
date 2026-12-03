@@ -433,6 +433,7 @@ const lang: Partial<Lang> = {
   'Note content': 'Текст заметки',
   'Create note': 'Создать заметку',
   'Edit': 'Редактировать',
+  'Retry loading note': 'Повторить загрузку заметки',
   'Creating note…': 'Создаю заметку…',
   'Loading note…': 'Загружаю заметку…',
   'Saving note…': 'Сохраняю заметку…',

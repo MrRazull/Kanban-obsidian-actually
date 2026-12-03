@@ -15,6 +15,8 @@ interface LiveEditorProps {
   sourcePath: string;
   label: string;
   visible: boolean;
+  focusRequest: number;
+  focusRequestPath: string;
   disabled: boolean;
   onChange(value: string): void;
   onUnavailable(): void;
@@ -39,11 +41,13 @@ const EMBEDDED_TASK_ACTION =
   `${EMBEDDED_CHECKBOX}, .tasks-edit, .tasks-add-update, .tasks-postpone`;
 
 export function BoardNoteLiveEditor(props: LiveEditorProps) {
-  const { markdown, sourcePath, label, visible, disabled } = props;
+  const { markdown, sourcePath, label, visible, focusRequest, focusRequestPath, disabled } = props;
   const hostRef = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
   const syncEditor = useRef<(value: string, locked: boolean) => void>();
   const showEditor = useRef<(show: boolean) => void>();
+  const focusRequestRef = useRef(0);
+  const pendingTaskFocusRef = useRef(false);
   const view = useContext(KanbanContext)?.view;
   latest.current = props;
 
@@ -136,6 +140,7 @@ export function BoardNoteLiveEditor(props: LiveEditorProps) {
     const dispose = () => {
       syncEditor.current = undefined;
       showEditor.current = undefined;
+      pendingTaskFocusRef.current = false;
       releaseFocus();
       for (const type of eventTypes) host.removeEventListener(type, blockEmbeddedWrite, true);
       disposeTasksPreview();
@@ -161,11 +166,17 @@ export function BoardNoteLiveEditor(props: LiveEditorProps) {
         throw new Error('Live Preview is unavailable');
       }
 
+      if (focusRequestRef.current !== latest.current.focusRequest) {
+        focusRequestRef.current = latest.current.focusRequest;
+        pendingTaskFocusRef.current = latest.current.focusRequestPath === sourcePath;
+      }
+
       syncEditor.current = (value, nextLocked) => {
         const current = cm.state.doc.toString();
         if (current === value && locked === nextLocked) return;
         const changes: TransactionSpec = { annotations: Transaction.addToHistory.of(false) };
-        const appendedTask = value !== current && value.startsWith(current) && value.endsWith('- [ ] ');
+        const appendedTask = value !== current && value.startsWith(current) && value.endsWith('- [ ] ') &&
+          (current.length > 0 || (pendingTaskFocusRef.current && value === '- [ ] '));
         if (current !== value) {
           changes.changes = appendedTask
             ? { from: current.length, insert: value.slice(current.length) }
@@ -182,14 +193,16 @@ export function BoardNoteLiveEditor(props: LiveEditorProps) {
         } finally {
           synchronizing = false;
         }
-        if (appendedTask && !nextLocked && latest.current.visible) cm.focus();
+        if (pendingTaskFocusRef.current && appendedTask && !nextLocked && latest.current.visible) {
+          pendingTaskFocusRef.current = false;
+          cm.focus();
+        }
       };
       syncEditor.current(latest.current.markdown, locked);
       synchronizing = false;
       showEditor.current = (show) => {
         if (show) {
           cm.requestMeasure();
-          if (!latest.current.disabled) cm.focus();
         } else {
           if (cm.hasFocus) cm.contentDOM.blur();
           releaseFocus();
@@ -203,6 +216,12 @@ export function BoardNoteLiveEditor(props: LiveEditorProps) {
 
     return dispose;
   }, [label, sourcePath, view]);
+
+  useEffect(() => {
+    if (focusRequestRef.current === focusRequest) return;
+    focusRequestRef.current = focusRequest;
+    pendingTaskFocusRef.current = focusRequestPath === sourcePath;
+  }, [focusRequest, focusRequestPath, sourcePath]);
 
   useEffect(() => {
     syncEditor.current?.(markdown, disabled);

@@ -254,6 +254,8 @@ test('editing visual view autosaves draft changes and closes without a routine S
   assert.equal(Object.hasOwn(liveEditor.props, 'autoSave'), false,
     'the live editor must not receive an automatic file-save mode');
   assert.equal(Object.hasOwn(liveEditor.props, 'onAutoSave'), false);
+  assert.equal(findNodes(tree, node => node.props?.['data-workspace-note-action'] === 'edit')[0], undefined,
+    'an active draft is already available in the ordinary editor without an Edit action');
 
   liveEditor.props.onChange(nextMarkdown);
   assert.deepEqual(changes, [[sourcePath, nextMarkdown]], 'visual edits should use the existing draft callback');
@@ -283,12 +285,49 @@ test('editing visual view autosaves draft changes and closes without a routine S
   assert.deepEqual(saves, [], 'closing does not call the recovery/reconciliation save callback');
 });
 
+test('Add task preserves Markdown mode and requests caret focus only in the ordinary editor', () => {
+  const props = editorProps({ markdown: '# Working note', editing: true });
+  const added = [];
+  props.onAddTask = path => added.push(path);
+
+  const markdown = renderBoardNoteEditor(props, [false, 'markdown', { sequence: 0, path: '' }, false]);
+  findNodes(markdown.tree, node => node.props?.['data-workspace-note-action'] === 'add-task')[0].props.onClick();
+  assert.deepEqual(markdown.hooks.stateUpdates, [], 'using Add task in Markdown leaves the selected mode alone');
+
+  const live = renderBoardNoteEditor(props, [false, 'live', { sequence: 0, path: '' }, false]);
+  findNodes(live.tree, node => node.props?.['data-workspace-note-action'] === 'add-task')[0].props.onClick();
+  assert.deepEqual(live.hooks.stateUpdates, [{ sequence: 1, path: file.path }],
+    'the ordinary editor receives an explicit focus request after Add task');
+  assert.deepEqual(added, [file.path, file.path]);
+});
+
+test('a failed note load exposes a direct retry action', () => {
+  const props = editorProps();
+  props.draft = {
+    text: '',
+    editing: false,
+    loading: false,
+    saving: false,
+    status: 'error',
+    statusMessage: 'Could not load the note.',
+  };
+  const edits = [];
+  props.onEdit = (...args) => edits.push(args);
+
+  const { tree } = renderBoardNoteEditor(props);
+  const retry = findNodes(tree, node => node.props?.['data-workspace-note-action'] === 'retry-load')[0];
+  assert.ok(retry);
+  assert.equal(retry.props.children, 'Retry loading note');
+  retry.props.onClick();
+  assert.deepEqual(edits, [[file, file.path]]);
+});
+
 test('switching to Markdown retains the native editor instance slot and fallback releases it', () => {
   const props = editorProps({ markdown: '# Draft', editing: true });
   const editor = tree => findNodes(tree, node => node.type === 'BoardNoteLiveEditor')[0];
   const live = editor(renderBoardNoteEditor(props, [false, 'live', false]).tree);
   const source = editor(renderBoardNoteEditor(props, [false, 'markdown', false]).tree);
-  const fallback = editor(renderBoardNoteEditor(props, [false, 'markdown', true]).tree);
+  const fallback = editor(renderBoardNoteEditor(props, [false, 'markdown', { sequence: 0, path: '' }, true]).tree);
   assert.equal(live.props.visible, true);
   assert.equal(source.type, live.type);
   assert.equal(source.key, live.key);

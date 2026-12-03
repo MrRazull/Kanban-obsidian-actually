@@ -448,6 +448,7 @@ const en = {
   'Note content': 'Note content',
   'Create note': 'Create note',
   'Edit': 'Edit',
+  'Retry loading note': 'Retry loading note',
   'Creating note…': 'Creating note…',
   'Loading note…': 'Loading note…',
   'Saving note…': 'Saving note…',
