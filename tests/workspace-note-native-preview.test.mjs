@@ -397,13 +397,14 @@ test('read-only Tasks results open the exact row source and clean up across repl
     });
     rows[1].setAttribute('data-tasks-open-source', '');
     rows[2].setAttribute('data-tasks-open-source', '');
+    rows[2].setAttribute('data-tasks-source-label', 'Team/B.md');
     return { query, rows };
   };
   const { query, rows } = makeQuery();
   fence.appendChild(query);
   observer.callback([{ addedNodes: [fence] }]);
   assert.equal(target.querySelectorAll('[data-workspace-tasks-readonly]').length, 1);
-  assert.equal(target.querySelector('[data-workspace-tasks-readonly]').textContent, 'Read only');
+  assert.equal(target.querySelector('[data-workspace-tasks-readonly]').textContent, 'Read only. Edit tasks in their source notes.');
   assert.equal(rows[0].querySelector('[data-workspace-tasks-open-source]'), null);
   assert.equal(target.querySelectorAll('[data-workspace-tasks-open-source]').length, 2);
 
@@ -412,6 +413,11 @@ test('read-only Tasks results open the exact row source and clean up across repl
   rows[2].addEventListener('tasks:open-source', () => opened.push('second'));
   const clickedButton = rows[2].querySelector('[data-workspace-tasks-open-source]');
   assert.equal(clickedButton.tagName, 'BUTTON');
+  assert.equal(clickedButton.getAttribute('aria-label'), 'Open task in note · Team/B.md');
+  rows[2].setAttribute('data-tasks-source-label', 'Team/Renamed.md');
+  observer.callback([{ target: rows[2], addedNodes: [] }]);
+  assert.equal(clickedButton.getAttribute('aria-label'), 'Open task in note · Team/Renamed.md');
+  assert.equal(rows[2].querySelectorAll('[data-workspace-tasks-open-source]').length, 1);
   const click = makeEvent(clickedButton);
   target.events.get('click')(click);
   assert.deepEqual(opened, ['second']);
@@ -479,4 +485,59 @@ test('a late render from an older preview cannot remove the newer render or revi
   assert.equal(harness.container.children.length, 0, 'leaving rendered mode removes the active mount');
   assert.equal(harness.view.children.length, 0, 'leaving rendered mode unloads the active Tasks child');
   assert.equal(second.child.unloaded, true);
+});
+
+test('note modes share one tab stop and link to distinct panels without saving or closing', () => {
+  const calls = [];
+  const props = editorProps({markdown: 'draft', editing: true});
+  props.editorId = 'leaf-a';
+  props.onClose = () => calls.push('close');
+  props.onSave = () => calls.push('save');
+  const { tree, hooks } = renderBoardNoteEditor(props);
+  const tabs = findNodes(tree, n => n.props?.role === 'tab');
+  const panels = findNodes(tree, n => n.props?.role === 'tabpanel');
+  assert.deepEqual(tabs.map(n => [n.props['data-mode'], n.props.tabIndex]), [['live', 0], ['markdown', -1]]);
+  for (const tab of tabs) {
+    const panel = panels.find(p => p.props.id === tab.props['aria-controls']);
+    assert.equal(panel.props['aria-labelledby'], tab.props.id);
+    assert.equal(panel.props.hidden, !tab.props['aria-selected']);
+  }
+  const list = findNodes(tree, n => n.props?.role === 'tablist')[0];
+  const event = {
+    ...makeEvent(null), key: 'End',
+    currentTarget:{ querySelector: key => ({ focus: () => calls.push(key) }) },
+  };
+  list.props.onKeyDown(event);
+  assert.deepEqual(calls, ['[data-mode="markdown"]']);
+  assert.equal(event.defaultPrevented, true);
+  assert.deepEqual(hooks.stateUpdates, ['markdown']);
+  list.props.onKeyDown({...event,key:'ArrowRight',isComposing:true});
+  assert.equal(calls.length, 1, 'IME takes precedence');
+});
+
+test('note menu Escape returns focus without closing either editor or workspace', () => {
+  const calls = [];
+  const props = editorProps({markdown:'draft', editing:true});
+  props.onClose = path => calls.push(path);
+  const {tree}=renderBoardNoteEditor(props);
+  const more=findNodes(tree, n=>n.type==='details' && n.props.className?.endsWith('note-more'))[0];
+  const menu={open:true,querySelector:()=>({focus:()=>calls.push('focus')})};
+  const e={...makeEvent(null),key:'Escape',currentTarget:menu};
+  more.props.onKeyDown(e);
+  assert.equal(menu.open,false);
+  assert.equal(e.propagationStopped,true);
+  assert.deepEqual(calls,['focus']);
+  const close=findNodes(more,n=>n.props?.['data-workspace-note-action']==='close-editor')[0];
+  menu.open=true;
+  close.props.onClick({currentTarget:{closest:()=>menu}});
+  assert.equal(menu.open,false);
+  assert.deepEqual(calls,['focus','focus',file.path]);
+});
+
+test('empty working note puts the two actions together and highlights only creation', () => {
+  const props={...editorProps(),files:[],selectedPath:''};
+  const {tree}=renderBoardNoteEditor(props);
+  const actions=findNodes(tree,n=>n.type==='button' && n.props['data-workspace-note-action']);
+  assert.deepEqual(actions.map(n=>n.props['data-workspace-note-action']),['create','bind']);
+  assert.equal(actions.filter(n=>n.props.className?.includes('workspace-primary')).length,1);
 });

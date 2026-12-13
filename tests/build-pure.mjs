@@ -50,6 +50,10 @@ const entries = {
   sourceDocument: 'src/parsers/sourceDocument.ts',
   agendaOrder: 'src/components/BoardWorkspace/agendaOrder.ts',
   discussionSummaryMarkdown: 'src/components/BoardWorkspace/discussionSummaryMarkdown.ts',
+  boardTaskNavigation: 'src/features/cardNavigation.ts',
+  taskBindingSource: 'src/features/taskBindingSource.ts',
+  taskBindingIndex: 'src/features/taskBindingIndex.ts',
+  meetingActions: 'src/components/BoardWorkspace/meetingActions.ts',
 };
 
 await build({

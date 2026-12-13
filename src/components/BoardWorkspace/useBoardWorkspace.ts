@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/compat
 import type { KanbanView } from 'src/KanbanView';
 
 import { moveAgendaOrder, orderAgendaEntries } from './agendaOrder';
+import { meetingTaskText } from './meetingActions';
 import type { BoardAgendaItem, BoardWorkspaceController, BoardWorkspaceView } from './types';
 
 interface WorkspaceSession {
@@ -388,7 +389,18 @@ export function useBoardWorkspace(
   const setNextStep = useCallback((itemId: string, nextStep: string) => {
     setSession((current) => ({
       ...current,
-      agenda: current.agenda.map((entry) => entry.itemId === itemId ? { ...entry, nextStep } : entry),
+      agenda: current.agenda.map((entry) => entry.itemId === itemId ? {
+        ...entry, nextStep, nextStepAsTask: !!entry.nextStepAsTask && !!meetingTaskText(nextStep),
+      } : entry),
+    }));
+  }, []);
+
+  const setNextStepAsTask = useCallback((itemId: string, enabled: boolean) => {
+    setSession((current) => ({
+      ...current,
+      agenda: current.agenda.map((entry) => entry.itemId === itemId ? {
+        ...entry, nextStepAsTask: enabled && !!meetingTaskText(entry.nextStep),
+      } : entry),
     }));
   }, []);
 
@@ -452,6 +464,7 @@ export function useBoardWorkspace(
     setAgendaStatus,
     setDecision,
     setNextStep,
+    setNextStepAsTask,
     moveAgenda,
     toggleHideDrafts,
     toggleReordering,
@@ -475,6 +488,7 @@ export function useBoardWorkspace(
     setAgendaStatus,
     setDecision,
     setNextStep,
+    setNextStepAsTask,
     setTopic,
     showSummary,
     toggleHideDrafts,

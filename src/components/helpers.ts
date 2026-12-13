@@ -43,6 +43,7 @@ export function maybeCompleteForMove(
   destinationPath: Path,
   item: Item
 ): { next: Item; replacement?: Item } {
+  if (item.data.taskBinding) return { next: item };
   const sourceParent = getEntityFromPath(sourceBoard, sourcePath.slice(0, -1));
   const destinationParent = getEntityFromPath(destinationBoard, destinationPath.slice(0, -1));
 
@@ -306,7 +307,8 @@ export function useSearchValue(
   query: string,
   setSearchQuery: Dispatch<StateUpdater<string>>,
   setDebouncedSearchQuery: Dispatch<StateUpdater<string>>,
-  setIsSearching: Dispatch<StateUpdater<boolean>>
+  setIsSearching: Dispatch<StateUpdater<boolean>>,
+  boundText?: (item: Item) => string
 ) {
   return useMemo<SearchContextProps>(() => {
     query = query.trim().toLocaleLowerCase();
@@ -318,7 +320,8 @@ export function useSearchValue(
       board.children.forEach((lane) => {
         let laneMatched = false;
         lane.children.forEach((item) => {
-          if (item.data.titleSearch.includes(query)) {
+          if (item.data.titleSearch.includes(query) ||
+              (item.data.taskBinding && boundText?.(item)?.toLocaleLowerCase().includes(query))) {
             laneMatched = true;
             items.add(item);
           }
@@ -346,5 +349,5 @@ export function useSearchValue(
         }
       },
     };
-  }, [board, query, setSearchQuery, setDebouncedSearchQuery]);
+  }, [board, query, setSearchQuery, setDebouncedSearchQuery, boundText]);
 }

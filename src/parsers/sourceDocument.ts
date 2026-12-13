@@ -4,6 +4,7 @@
 import type { Content, List, Parent, Root } from 'mdast';
 import { toString } from 'mdast-util-to-string';
 import type { Board, Item, Lane } from 'src/components/types';
+import { itemBinding } from '../features/taskBindingRef';
 import { updateSettingsBlock } from 'src/helpers/settingsBlock';
 import { getNextOfType, getNodeContentBoundary } from './helpers/ast';
 import { findCaptureBlockSuffix, insertCardBlockId } from './helpers/parser';
@@ -13,7 +14,7 @@ export type BoardChangeResult =
   | { ok: false; reason: string };
 
 type Edit = { start: number; end: number; text: string };
-type CardValue = { title: string; check: string; block?: string };
+type CardValue = { title: string; check: string; block?: string; binding?: true };
 type CardSource = { id: string; start: number; end: number; contentStart: number; contentEnd: number; value: CardValue };
 type LaneValue = { title: string; max: number; complete: boolean };
 type Section = {
@@ -29,7 +30,12 @@ type Source = {
 };
 const sourceKey = Symbol('kanban-source-document');
 type SourcedBoard = Board & { [sourceKey]?: Source };
-const cardValue = (item: Item): CardValue => ({ title: item.data.titleRaw, check: item.data.checkChar, block: item.data.blockId });
+function cardValue(item: Item): CardValue {
+  const data = item.data;
+  if (!data.taskBinding) return { title: data.titleRaw, check: data.checkChar, block: data.blockId };
+  if (!itemBinding(item)) throw new Error('Invalid Kanban task reference');
+  return { title: data.titleRaw, check: '', binding: true };
+}
 const laneValue = (lane: Lane): LaneValue => ({ title: lane.data.title, max: lane.data.maxItems || 0, complete: !!lane.data.shouldMarkItemsComplete });
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const markerOffset = (text: string) => {
@@ -80,10 +86,14 @@ export function attachBoardSource(board: Board, root: Root, text: string, archiv
     }
     listItems.forEach((entry, i) => {
       const first = entry.children[0], last = entry.children[entry.children.length-1];
-      const start = first.type === 'paragraph' ? getNodeContentBoundary(first as Parent)?.start : first.position.start.offset;
-      const end = last.type === 'paragraph' ? getNodeContentBoundary(last as Parent)?.end : last.position.end.offset;
+      const firstBoundary = first.type === 'paragraph' ? getNodeContentBoundary(first as Parent) : null;
+      const start = first.type === 'paragraph' ? firstBoundary?.start : first.position.start.offset;
+      const end = last.type !== 'paragraph' ? last.position.end.offset :
+        (first === last ? firstBoundary : getNodeContentBoundary(last as Parent))?.end;
       const contentStart = start ?? entry.position.end.offset;
-      const captureAnchor = findCaptureBlockSuffix(text.slice(contentStart, end ?? entry.position.end.offset));
+      const captureAnchor = entry.position.end.line - entry.position.start.line < 2
+        ? undefined
+        : findCaptureBlockSuffix(text.slice(contentStart, end ?? entry.position.end.offset));
       const contentEnd = captureAnchor ? contentStart + captureAnchor.start : end ?? entry.position.end.offset;
       const card: CardSource = {id:items[i].id, start:entry.position.start.offset, end:entry.position.end.offset,
         contentStart, contentEnd, value:cardValue(items[i])};
@@ -150,13 +160,28 @@ function textEdit(before: string, after: string, offset=0): Edit | null {
   return {start:offset+start,end:offset+end,text:after.slice(start,afterEnd)};
 }
 
-function renderCard(source: Source, item: Item) {
+const bulletPattern = /^(?:[-+*]|\d+[.)])/;
+
+function renderCard(source: Source, item: Item, bullet = '-') {
   const old=source.cards.get(item.id);
+  const value=cardValue(item);
+  if (old && old.value.binding !== value.binding) {
+    throw new Error('Cannot change a task reference into a checkbox or vice versa');
+  }
+  if (value.binding) {
+    if (!old) return bullet + ' ' + value.title;
+    const raw = source.text.slice(old.start, old.end);
+    // Keep authored whitespace. A different bullet type would split the list
+    // and make the next card disappear from a lane after a move.
+    const previous = bulletPattern.exec(raw)?.[0];
+    const prefix = previous?.slice(-1) === bullet.slice(-1) ? previous : bullet;
+    return raw.replace(bulletPattern, prefix).replace(old.value.title, () => value.title);
+  }
   if(!old) {
     const markdown = item.data.titleRaw.trim().replace(/\r?\n/g, source.eol + '    ');
     return `- [${item.data.checkChar}] ${insertCardBlockId(markdown, item.data.blockId, source.eol, '    ')}`;
   }
-  const raw=source.text.slice(old.start,old.end), value=cardValue(item);
+  const raw=source.text.slice(old.start,old.end);
   if(equal(old.value,value)) return raw;
   const edits: Edit[]=[];
   const captureAnchor = findCaptureBlockSuffix(raw);
@@ -265,14 +290,48 @@ function renderSection(source: Source, section: Section, lane: Lane | undefined,
       else if(value.complete) edits.push({start:section.headingLineEnd,end:section.headingLineEnd,text:source.eol+source.eol+`**${source.completeText}**`});
     }
   }
-  section.cards.forEach((card,i)=>{
-    const text=items[i]?renderCard(source,items[i]):'';
+  const last = section.cards[section.cards.length - 1];
+  const bullet = last && bulletPattern.exec(source.text.slice(last.start, last.end))?.[0];
+  // Removing just the mdast span leaves its indentation and line ending
+  // behind. Remove only the newlines introduced by renderSection's append,
+  // and do not shift unrelated cards into the vacated source positions.
+  let slots = section.cards;
+  if (items.length < slots.length && slots.some(card => card.value.binding)) {
+    const ids = new Set(items.map(item => item.id));
+    const remaining = slots.filter(card => !card.value.binding || ids.has(card.id));
+    if (remaining.length === items.length) {
+      const anchor = section.complete?.end ?? section.headingLineEnd;
+      for (const card of slots) {
+        if (!card.value.binding || ids.has(card.id)) continue;
+        const lf = source.text.lastIndexOf('\n', card.start - 1);
+        let start = card.start;
+        if (lf >= anchor && /^[ \t]*$/.test(source.text.slice(lf + 1, card.start))) {
+          start = source.text[lf - 1] === '\r' ? lf - 1 : lf;
+          if (!remaining.length && card === slots[0] &&
+              /^\r?\n\r?\n[ \t]*$/.test(source.text.slice(anchor, card.start))) {
+            start = anchor;
+          }
+        }
+        edits.push({start, end: card.end, text: ''});
+      }
+      slots = remaining;
+    }
+  }
+  slots.forEach((card,i)=>{
+    const text=items[i]?renderCard(source,items[i],bullet):'';
     if(text!==source.text.slice(card.start,card.end)) edits.push({start:card.start,end:card.end,text});
   });
   if(items.length>section.cards.length) {
-    const extra=items.slice(section.cards.length).map(item=>renderCard(source,item)).join(source.eol);
-    const at=section.cards[section.cards.length-1]?.end ?? section.complete?.end ?? section.headingLineEnd;
-    edits.push({start:at,end:at,text:source.eol+(section.cards.length?'':source.eol)+extra});
+    // mdast starts the item at the bullet, excluding the line's indentation.
+    const leading = last ? source.text.slice(source.text.lastIndexOf('\n', last.start - 1) + 1, last.start) : '';
+    const indent = /^[ \t]*$/.test(leading) ? leading : '';
+    const extra=items.slice(section.cards.length).map(item=>indent+renderCard(source,item,bullet)).join(source.eol);
+    const at=last?.end ?? section.complete?.end ?? section.headingLineEnd;
+    // A paragraph immediately after an empty lane's heading would otherwise
+    // be parsed as a lazy continuation of the new list item.
+    const separate = !last && itemBinding(items[items.length - 1]) &&
+      /^\r?\n[^\r\n]/.test(source.text.slice(at, at + 3));
+    edits.push({start:at,end:at,text:source.eol+(last?'':source.eol)+extra+(separate?source.eol:'')});
   }
   const raw=source.text.slice(section.start,section.end);
   return applyEdits(raw,edits.map(e=>({...e,start:e.start-section.start,end:e.end-section.start})));

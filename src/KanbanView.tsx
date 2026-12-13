@@ -48,6 +48,7 @@ export interface CapturedCardRevealResult {
 }
 
 export interface CapturedCardRevealOptions {
+  location?: { target: import('./helpers/cardReveal').LocatedCard; matchCount: number };
   detailsOnly?: boolean;
   returnToNote?: () => void | Promise<void>;
   createAnother?: () => void | Promise<void>;
@@ -73,6 +74,12 @@ export class KanbanView extends TextFileView implements HoverParent {
 
   previewCache: Map<string, BasicMarkdownRenderer>;
   previewQueue: PromiseQueue;
+  private deferredPreviews = new Set<string>();
+
+  /** Called by the first mounted instance of a card. Collapsed/filtered cards need no work. */
+  takeDeferredPreview(id: string): boolean {
+    return this.deferredPreviews.delete(id);
+  }
 
   activeEditor: any;
   viewSettings: KanbanViewSettings = {};
@@ -166,33 +173,57 @@ export class KanbanView extends TextFileView implements HoverParent {
     registerDefault('redo-board-change', ['Mod', 'Shift'], ['Z', 'Я']);
   }
 
-  async prerender(board: Board) {
-    board.children.forEach((lane) => {
-      lane.children.forEach((item) => {
-        if (this.previewCache.has(item.id)) return;
+  async prerender(board: Board): Promise<boolean> {
+    const generation = this.previewQueue.generation;
+    const file = this.file;
+    const alreadyRunning = this.previewQueue.isRunning;
+    const firstLoad = !this.previewCache.size && !alreadyRunning;
+    const settings = board.data?.settings;
+    const format = this.viewSettings?.[frontmatterKey] ?? settings?.[frontmatterKey] ?? 'board';
+    const collapsed = this.viewSettings?.['list-collapse'] ?? settings?.['list-collapse'] ?? [];
+    const width = Number(settings?.['lane-width']) || 280;
+    const columns = Math.min(5, Math.max(1, Math.ceil((this.containerEl?.clientWidth || 900) / width)));
+    const rows = Math.min(10, Math.max(3, Math.ceil((this.containerEl?.clientHeight || 560) / 80)));
+    const target = this.pendingBlockReveal || this.pendingCapturedCardReveal?.blockId;
+    let column = 0;
+    let remaining = rows * 2;
+    board.children.forEach((lane, index) => {
+      const open = format === 'table' || !collapsed[index];
+      const inFrame = open && column++ < columns;
+      lane.children.forEach((item, row) => {
+        if (this.previewCache.has(item.id) || this.deferredPreviews.has(item.id)) return;
+        const priority = format === 'board' ? inFrame && row < rows : open && remaining-- > 0;
+        if ((firstLoad || alreadyRunning) && !priority && !(target && item.data.blockId === target)) {
+          this.deferredPreviews.add(item.id);
+          return;
+        }
 
         this.previewQueue.add(async () => {
+          if (this.previewCache.has(item.id) || this.file !== file) return;
           const preview = this.addChild(new BasicMarkdownRenderer(this, item.data.title));
           this.previewCache.set(item.id, preview);
-
+          const rendering = preview.renderCapability;
           try {
-            await preview.renderCapability.promise;
+            await rendering.promise;
           } catch (e) {
-            // K11: отклонённый рендер одной карточки не должен валить очередь.
+            if (generation !== this.previewQueue.generation || this.previewCache.get(item.id) !== preview ||
+                rendering !== preview.renderCapability) return;
             console.error(e);
             this.previewCache.delete(item.id);
+            this.removeChild(preview);
           }
         });
       });
     });
 
-    if (this.previewQueue.isRunning) {
-      await new Promise((res) => {
-        this.emitter.once('queueEmpty', res);
-      });
+    // Never block a later update behind a background queue from mounted cards.
+    if (!alreadyRunning && this.previewQueue.isRunning) {
+      const result = await this.previewQueue.whenIdle();
+      if (result.outcome === 'cancelled') return false;
     }
-
+    if (generation !== this.previewQueue.generation || file !== this.file) return false;
     this.initHeaderButtons();
+    return true;
   }
 
   validatePreviewCache(board: Board) {
@@ -203,6 +234,8 @@ export class KanbanView extends TextFileView implements HoverParent {
         seenKeys.add(item.id);
       });
     });
+
+    for (const id of this.deferredPreviews) if (!seenKeys.has(id)) this.deferredPreviews.delete(id);
 
     for (const k of this.previewCache.keys()) {
       if (!seenKeys.has(k)) {
@@ -286,6 +319,7 @@ export class KanbanView extends TextFileView implements HoverParent {
     super.onunload();
 
     this.previewQueue.clear();
+    this.deferredPreviews.clear();
     this.previewCache.clear();
     this.emitter.emit('queueEmpty');
 
@@ -340,6 +374,8 @@ export class KanbanView extends TextFileView implements HoverParent {
     if (clear) {
       this.activeEditor = null;
       this.previewQueue.clear();
+      this.deferredPreviews.clear();
+      for (const preview of this.previewCache.values()) this.removeChild(preview);
       this.previewCache.clear();
       this.emitter.emit('queueEmpty');
       Object.values(this.actionButtons).forEach((b) => b.remove());
@@ -394,7 +430,7 @@ export class KanbanView extends TextFileView implements HoverParent {
     const normalized = blockId.startsWith('#^') ? parseBlockSubpath(blockId) : blockId.trim();
     this.finishCapturedCardReveal('superseded');
     this.pendingBlockReveal = null;
-    if (!normalized) {
+    if (!normalized && !options.location) {
       this.emitter.emit('reveal-captured-card');
       return Promise.resolve({ status: 'missing' });
     }

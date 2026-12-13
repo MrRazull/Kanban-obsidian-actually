@@ -8,6 +8,7 @@ import { MarkdownEditor, allowNewLine } from '../Editor/MarkdownEditor';
 import { KanbanContext } from '../context';
 import { c, generateInstanceId } from '../helpers';
 import { LaneTemplate } from '../types';
+import { LaneCompletionToggle } from './LaneSettings';
 
 interface LaneFormProps {
   onNewLane: () => void;
@@ -16,6 +17,11 @@ interface LaneFormProps {
 
 export function LaneForm({ onNewLane, closeLaneForm }: LaneFormProps) {
   const [shouldMarkAsComplete, setShouldMarkAsComplete] = useState(false);
+  // MarkdownEditor binds Enter once. Read the current choice even from its initial callback.
+  const completionChoice = useRef(shouldMarkAsComplete);
+  useLayoutEffect(() => {
+    completionChoice.current = shouldMarkAsComplete;
+  }, [shouldMarkAsComplete]);
   const editorRef = useRef<EditorView>();
   const inputRef = useRef<HTMLTextAreaElement>();
   const clickOutsideRef = useOnclickOutside(() => closeLaneForm(), {
@@ -36,7 +42,7 @@ export function LaneForm({ onNewLane, closeLaneForm }: LaneFormProps) {
         children: [],
         data: {
           ...parseLaneTitle(title),
-          shouldMarkItemsComplete: shouldMarkAsComplete,
+          shouldMarkItemsComplete: completionChoice.current,
         },
       });
 
@@ -74,6 +80,8 @@ export function LaneForm({ onNewLane, closeLaneForm }: LaneFormProps) {
       <div className={c('lane-input-wrapper')}>
         <MarkdownEditor
           className={c('lane-input')}
+          taskSuggestions={false}
+          placeholder={t('Column name')}
           editorRef={editorRef}
           editState={editState}
           onEnter={onEnter}
@@ -81,25 +89,13 @@ export function LaneForm({ onNewLane, closeLaneForm }: LaneFormProps) {
           onSubmit={onSubmit}
         />
       </div>
-      <div className={c('checkbox-wrapper')}>
-        <div className={c('checkbox-label')}>{t('Mark cards in this list as complete')}</div>
-        <div
-          role="checkbox"
-          aria-checked={shouldMarkAsComplete}
-          aria-label={t('Mark cards in this list as complete')}
-          tabIndex={0}
-          onClick={() => setShouldMarkAsComplete(!shouldMarkAsComplete)}
-          onKeyDown={(e) => {
-            if (e.key === ' ' || e.key === 'Enter') {
-              e.preventDefault();
-              setShouldMarkAsComplete(!shouldMarkAsComplete);
-            }
-          }}
-          className={`checkbox-container ${shouldMarkAsComplete ? 'is-enabled' : ''}`}
-        />
-      </div>
+      <LaneCompletionToggle
+        checked={shouldMarkAsComplete}
+        onToggle={() => setShouldMarkAsComplete((checked) => !checked)}
+      />
       <div className={c('lane-input-actions')}>
         <button
+          type="button"
           className={c('lane-action-add')}
           aria-label={t('Add list')}
           onClick={() => {
@@ -111,11 +107,12 @@ export function LaneForm({ onNewLane, closeLaneForm }: LaneFormProps) {
           {t('Add list')}
         </button>
         <button
+          type="button"
           className={c('lane-action-cancel')}
-          aria-label={t('Done')}
+          aria-label={t('Cancel')}
           onClick={closeLaneForm}
         >
-          {t('Done')}
+          {t('Cancel')}
         </button>
       </div>
     </div>

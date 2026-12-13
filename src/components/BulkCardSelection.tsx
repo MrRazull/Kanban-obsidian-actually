@@ -25,14 +25,15 @@ export function BulkCardSelectionControl({
   showLabel?: boolean;
 }) {
   const selection = useContext(BulkCardSelectionContext);
-  const workflowUi = useContext(KanbanContext)?.workflowUi === true;
   if (!selection?.active) return null;
 
   const selected = selection.selectedIds.has(item.id);
   const stopPropagation = (event: Event) => event.stopPropagation();
   return (
-    <span
+    <label
       className="kanban-w2-bulk-card-control kanban-workflow-bulk-card-control"
+      data-ignore-drag={true}
+      onPointerDown={stopPropagation}
       onClick={stopPropagation}
     >
       <input
@@ -48,17 +49,17 @@ export function BulkCardSelectionControl({
           selection.toggle(item.id);
         }}
       />
-      {showLabel && workflowUi && (
+      {showLabel && !selected && (
         <span className="kanban-workflow-bulk-card-label" aria-hidden="true">
           {t('Select card')}
         </span>
       )}
-      {showLabel && workflowUi && selected && (
+      {showLabel && selected && (
         <span className="kanban-workflow-selected-label" aria-hidden="true">
           {t('Selected')}
         </span>
       )}
-    </span>
+    </label>
   );
 }
 
@@ -105,20 +106,20 @@ export function BulkCardSelectionBar({
   const laneTitleSeen = new Map<string, number>();
 
   return (
-    <div className="kanban-w2-bulk-selection" role="toolbar" aria-label={t('Card selection')}>
+    <div className="kanban-w2-bulk-selection" role="group" aria-label={t('Card selection')}>
       {!active ? (
         <button type="button" onClick={() => onModeChange(true)} disabled={busy}
           className={compact ? 'kanban-plugin__toolbar-action' : undefined}
           aria-label={t('Select cards')} title={t('Select cards')}>
-          {compact ? <Icon name="lucide-square-check" /> : t('Select cards')}
+          <Icon name="lucide-square-check" />{t('Select')}
         </button>
       ) : (
         <>
           <span className="kanban-w2-bulk-selection-count" aria-live="polite">
-            {selectedCount} {t('Selected cards')}
-            <span className="kanban-w2-bulk-selection-hidden">
-              {` | ${hiddenSelectedCount} ${t('Hidden selected')}`}
-            </span>
+            {t('Selected cards')} · {selectedCount}
+            {hiddenSelectedCount > 0 && <span className="kanban-w2-bulk-selection-hidden">
+              {` · ${t('Hidden selected')} · ${hiddenSelectedCount}`}
+            </span>}
           </span>
           {workflowUi && (
             <span className="kanban-workflow-bulk-status-hint">

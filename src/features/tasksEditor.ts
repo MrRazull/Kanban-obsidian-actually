@@ -5,14 +5,16 @@ export interface EditableTaskCard {
   blockId?: string;
 }
 export interface TasksEditorAPI {
-  editTaskLineModal?: (taskLine: string) => Promise<string | undefined | null>;
+  editTaskLineModal?: (taskLine: string, context?: { sourcePath: string }) => Promise<string | undefined | null>;
 }
 export type TaskEditResult =
   | { action: 'unavailable' | 'refuse'; reason: string }
   | { action: 'noop' }
   | { action: 'change'; titleRaw: string; checkChar: string };
 
-export async function editTaskFirstLine(api: TasksEditorAPI | undefined, card: EditableTaskCard): Promise<TaskEditResult> {
+export async function editTaskFirstLine(
+  api: TasksEditorAPI | undefined, card: EditableTaskCard, sourcePath?: string
+): Promise<TaskEditResult> {
   if(typeof api?.editTaskLineModal!=='function') return {action:'unavailable',reason:'Tasks API editTaskLineModal is unavailable.'};
   const end=card.titleRaw.search(/\r?\n/);
   const first=end<0?card.titleRaw:card.titleRaw.slice(0,end);
@@ -20,7 +22,11 @@ export async function editTaskFirstLine(api: TasksEditorAPI | undefined, card: E
   // Identity belongs to the Kanban item, outside the editable task description.
   const original=`- [${card.checkChar}] ${first}`;
   let edited: string | null | undefined;
-  try {edited=await api.editTaskLineModal(original);}
+  try {
+    edited = sourcePath
+      ? await api.editTaskLineModal(original, { sourcePath })
+      : await api.editTaskLineModal(original);
+  }
   catch {return {action:'refuse',reason:'Tasks could not edit this task; the board was not changed.'};}
   if(edited==null || edited==='' || edited===original) return {action:'noop'};
   if(typeof edited!=='string'||/[\r\n]/.test(edited)) return {action:'refuse',reason:'Tasks returned more than one task line.'};

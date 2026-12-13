@@ -4,7 +4,7 @@ import { getCheckCharKind, collectDoneSymbols, collectCancelledSymbols } from '.
 import { splitLinkTarget, isResolvableNoteTarget } from '../helpers/linkTargets';
 
 export interface AnalysisCard {
-  id: string; blockId?: string; board: string; lane: string; title: string; text: string;
+  id: string; blockId?: string; checkChar?: string; board: string; lane: string; title: string; text: string;
   date: string | null; status: 'open'|'done'|'cancelled'; tags: string[]; links: string[];
 }
 export function cardInternalLinks(text: string): string[] {
@@ -18,10 +18,19 @@ export function cardInternalLinks(text: string): string[] {
   }
   return result;
 }
+/** Resolve cached and freshly read boards against a single Tasks configuration. */
+export function withCurrentStatuses(cards: AnalysisCard[], settings?: Parameters<typeof collectDoneSymbols>[0]): AnalysisCard[] {
+  const done = collectDoneSymbols(settings);
+  const cancelled = collectCancelledSymbols(settings);
+  return cards.map(card => {
+    const status = getCheckCharKind(card.checkChar, done, cancelled);
+    return status === card.status ? card : { ...card, status };
+  });
+}
 export function analysisCards(board: Board, path=board.id, taskSettings?: Parameters<typeof collectDoneSymbols>[0]): AnalysisCard[] {
   const done=collectDoneSymbols(taskSettings),cancelled=collectCancelledSymbols(taskSettings);
   return board.children.reduce<AnalysisCard[]>((all,lane)=>all.concat(lane.children.map(item=>({
-    id:item.id,blockId:item.data.blockId,board:path,lane:lane.data.title,
+    id:item.id,checkChar:item.data.checkChar,blockId:item.data.blockId,board:path,lane:lane.data.title,
     title:item.data.titleRaw.split(/\r?\n/,1)[0],text:item.data.titleRaw,
     date:getCardDueDateISO(item.data.titleRaw,item.data.metadata?.date?.format('YYYY-MM-DD')),
     status:getCheckCharKind(item.data.checkChar,done,cancelled),tags:item.data.metadata?.tags||[],links:cardInternalLinks(item.data.titleRaw),

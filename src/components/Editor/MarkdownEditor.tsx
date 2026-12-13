@@ -25,6 +25,7 @@ interface MarkdownEditorProps {
   value?: string;
   className: string;
   placeholder?: string;
+  taskSuggestions?: boolean;
 }
 
 export function allowNewLine(stateManager: StateManager, mod: boolean, shift: boolean) {
@@ -106,6 +107,7 @@ export function MarkdownEditor({
   editState,
   value,
   placeholder,
+  taskSuggestions = true,
 }: MarkdownEditorProps) {
   const { view, stateManager } = useContext(KanbanContext);
   const elRef = useRef<HTMLDivElement>();
@@ -120,6 +122,7 @@ export function MarkdownEditor({
         editor: ObsidianEditor,
         lineHasGlobalFilter: boolean
       ) {
+        if (!taskSuggestions) return false;
         if (matchTimeTrigger(stateManager.getSetting('time-trigger'), editor, cursor)) return false;
         if (matchDateTrigger(stateManager.getSetting('date-trigger'), editor, cursor)) return false;
         if (lineHasGlobalFilter && cursor.line === 0) return true;

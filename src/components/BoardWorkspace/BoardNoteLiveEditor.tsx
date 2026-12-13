@@ -4,7 +4,7 @@ import { EditorView } from '@codemirror/view';
 import type { ViewUpdate } from '@codemirror/view';
 import { editorLivePreviewField } from 'obsidian';
 import type { App, Component, Editor, HoverPopover } from 'obsidian';
-import { useContext, useEffect, useRef } from 'preact/compat';
+import { useContext, useEffect, useLayoutEffect, useRef } from 'preact/compat';
 
 import { isTasksQueryDateControl } from '../../helpers/workspaceNotePreview';
 import { KanbanContext } from '../context';
@@ -38,13 +38,13 @@ const EMBEDDED_CHECKBOX =
   '.cm-embed-block input[type="checkbox"], .markdown-embed input[type="checkbox"], ' +
   '.block-language-tasks input[type="checkbox"], .plugin-tasks-query-result input[type="checkbox"]';
 const EMBEDDED_TASK_ACTION =
-  `${EMBEDDED_CHECKBOX}, .tasks-edit, .tasks-add-update, .tasks-postpone`;
+  `${EMBEDDED_CHECKBOX}, .tasks-edit, .tasks-add-update, .tasks-postpone, .tasks-more-actions`;
 
 export function BoardNoteLiveEditor(props: LiveEditorProps) {
   const { markdown, sourcePath, label, visible, focusRequest, focusRequestPath, disabled } = props;
   const hostRef = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
-  const syncEditor = useRef<(value: string, locked: boolean) => void>();
+  const syncEditor = useRef<(value: string | undefined, locked: boolean) => void>();
   const showEditor = useRef<(show: boolean) => void>();
   const focusRequestRef = useRef(0);
   const pendingTaskFocusRef = useRef(false);
@@ -118,7 +118,7 @@ export function BoardNoteLiveEditor(props: LiveEditorProps) {
 
       onUpdate(update: ViewUpdate, changed: boolean) {
         super.onUpdate(update, changed);
-        if (update.docChanged && !synchronizing && !latest.current.disabled) {
+        if (update.docChanged && !synchronizing && latest.current.visible && !latest.current.disabled) {
           latest.current.onChange(update.state.doc.toString());
         }
       }
@@ -172,7 +172,11 @@ export function BoardNoteLiveEditor(props: LiveEditorProps) {
       }
 
       syncEditor.current = (value, nextLocked) => {
+        if (latest.current.sourcePath !== sourcePath) return;
+        // Keep the hidden editor mounted for its history. Only its lock needs to follow the draft.
+        if (value === undefined && locked === nextLocked) return;
         const current = cm.state.doc.toString();
+        if (value === undefined) value = current;
         if (current === value && locked === nextLocked) return;
         const changes: TransactionSpec = { annotations: Transaction.addToHistory.of(false) };
         const appendedTask = value !== current && value.startsWith(current) && value.endsWith('- [ ] ') &&
@@ -198,7 +202,7 @@ export function BoardNoteLiveEditor(props: LiveEditorProps) {
           cm.focus();
         }
       };
-      syncEditor.current(latest.current.markdown, locked);
+      syncEditor.current(latest.current.visible ? latest.current.markdown : undefined, locked);
       synchronizing = false;
       showEditor.current = (show) => {
         if (show) {
@@ -217,15 +221,15 @@ export function BoardNoteLiveEditor(props: LiveEditorProps) {
     return dispose;
   }, [label, sourcePath, view]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (focusRequestRef.current === focusRequest) return;
     focusRequestRef.current = focusRequest;
     pendingTaskFocusRef.current = focusRequestPath === sourcePath;
   }, [focusRequest, focusRequestPath, sourcePath]);
 
-  useEffect(() => {
-    syncEditor.current?.(markdown, disabled);
-  }, [markdown, disabled]);
+  useLayoutEffect(() => {
+    syncEditor.current?.(visible ? markdown : undefined, disabled);
+  }, [visible, markdown, disabled, sourcePath]);
 
   useEffect(() => {
     showEditor.current?.(visible);

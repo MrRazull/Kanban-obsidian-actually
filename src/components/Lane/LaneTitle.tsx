@@ -2,6 +2,7 @@ import { EditorView, ViewUpdate } from '@codemirror/view';
 import classcat from 'classcat';
 import { Dispatch, StateUpdater, useCallback, useContext, useEffect, useRef } from 'preact/hooks';
 import { laneTitleWithMaxItems } from 'src/helpers';
+import { t } from 'src/lang/helpers';
 
 import { MarkdownEditor, allowNewLine } from '../Editor/MarkdownEditor';
 import { MarkdownRenderer } from '../MarkdownRenderer/MarkdownRenderer';
@@ -21,10 +22,12 @@ export interface LaneTitleProps {
 export function LaneLimitCounter({
   maxItems,
   itemCount,
+  matches,
   editState,
 }: {
   maxItems: number;
   itemCount: number;
+  matches?: number | null;
   editState: EditState;
 }) {
   const { stateManager } = useContext(KanbanContext);
@@ -32,8 +35,19 @@ export function LaneLimitCounter({
 
   if (hideCount || isEditing(editState)) return null;
 
+  const hint = matches == null ? undefined : [
+    t('Matches: {matches} · total: {total}')
+      .replace('{matches}', String(matches))
+      .replace('{total}', String(itemCount)),
+    maxItems > 0 ? t('The limit includes all cards in this list.') : '',
+  ].filter(Boolean).join('. ');
+
   return (
     <div
+      tabIndex={hint ? 0 : undefined}
+      role={hint ? 'group' : undefined}
+      title={hint}
+      aria-label={hint}
       className={classcat([
         c('lane-title-count'),
         {
@@ -91,6 +105,7 @@ export function LaneTitle({ maxItems, editState, setEditState, title, onChange }
         <MarkdownEditor
           editState={editState}
           className={c('lane-input')}
+          taskSuggestions={false}
           onChange={onUpdate}
           onEnter={onEnter}
           onEscape={onEscape}

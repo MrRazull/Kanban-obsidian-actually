@@ -12,6 +12,7 @@ export interface BoardAgendaItem {
   status: AgendaStatus;
   decision: string;
   nextStep: string;
+  nextStepAsTask?: boolean;
 }
 
 export interface BoardWorkspaceItem {
@@ -61,6 +62,7 @@ export interface BoardWorkspaceController {
   setAgendaStatus(itemId: string, status: AgendaStatus): void;
   setDecision(itemId: string, value: string): void;
   setNextStep(itemId: string, value: string): void;
+  setNextStepAsTask(itemId: string, enabled: boolean): void;
   moveAgenda(itemId: string, delta: -1 | 1): void;
   toggleHideDrafts(): void;
   toggleReordering(): void;

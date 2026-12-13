@@ -3,6 +3,7 @@ import { moment } from 'obsidian';
 import { collectCancelledSymbols, collectDoneSymbols, getCheckCharKind } from '../../helpers/taskStatus';
 import { parseSubtasks } from '../Item/subtasks';
 import type { Item } from '../types';
+import { nextStepMarkdown } from './meetingActions';
 import type { AgendaStatus, BoardAgendaItem } from './types';
 
 export interface MeetingSummaryLabels {
@@ -117,7 +118,7 @@ export function buildMeetingSummary(
       lines.push(`  - ${labels.decision}: ${formatDraft(entry.decision)}`);
     }
     if (entry.nextStep) {
-      lines.push(`  - ${labels.nextStep}: ${formatDraft(entry.nextStep)}`);
+      lines.push(nextStepMarkdown(entry.nextStep, labels.nextStep, entry.nextStepAsTask));
     }
   });
 

@@ -9,6 +9,7 @@ import { t } from 'src/lang/helpers';
 import { Icon } from '../Icon/Icon';
 import { DateAndTime, RelativeDate } from '../Item/DateAndTime';
 import { ItemCheckbox } from '../Item/ItemCheckbox';
+import { BoundTask } from '../Item/BoundTask';
 import { ItemContent, useDatePickers } from '../Item/ItemContent';
 import { useItemMenu } from '../Item/ItemMenu';
 import { BulkCardSelectionControl } from '../BulkCardSelection';
@@ -85,6 +86,7 @@ export const ItemCell = memo(
       setEditState({ x: e.clientX, y: e.clientY });
     }, []);
 
+    if (item.data.taskBinding) return <BoundTask item={item} />;
     return (
       <ExplicitPathContext.Provider value={path}>
         <div

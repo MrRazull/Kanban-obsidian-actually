@@ -3,6 +3,7 @@ import update from 'immutability-helper';
 import { JSX, createPortal, memo, useCallback, useMemo } from 'preact/compat';
 
 import { KanbanView } from './KanbanView';
+import { itemBinding } from './features/taskBindingRef';
 import { DraggableItem } from './components/Item/Item';
 import { DraggableLane } from './components/Lane/Lane';
 import { KanbanContext } from './components/context';
@@ -109,6 +110,15 @@ export function DragDropApp({ win, plugin }: { win: Window; plugin: KanbanPlugin
           dropPath.push(0);
         }
 
+        if (dragPath.length === 2 && dropPath.length === 2 && dragPath[0] !== dropPath[0]) {
+          const entry = stateManager.state.children[dragPath[0]]?.children[dragPath[1]];
+          const ref = itemBinding(entry);
+          const lane = stateManager.state.children[dropPath[0]];
+          if (ref && lane) {
+            void plugin.taskBindings.move(view.file, ref, dropPath[0], lane.data.title, dropPath[1]);
+            return;
+          }
+        }
         return stateManager.setState((board) => {
           const entity = getEntityFromPath(board, dragPath);
           const completion = entity.type === DataTypes.Item

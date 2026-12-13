@@ -22,6 +22,56 @@ test('board style class is limited to the selected non-classic variant', () => {
   }
 });
 
+test('focus off keeps every lane without reading card statuses or formatting due dates', () => {
+  const f=fixture({'focus-mode':'off'});
+  const item=card('later');
+  Object.defineProperty(item.data,'checkChar',{get(){assert.fail('read status for disabled focus');}});
+  item.data.metadata.date={format(){assert.fail('formatted date for disabled focus');}};
+  f.state.children=[lane('Empty'),lane('Work',[item])];
+  const tree=components.Kanban(f);
+  const lanes=nodes(tree,n=>n.type===components.Lanes)[0];
+  assert.deepEqual(lanes.props.focusVisibility,{
+    mode:'off',total:2,visible:['Empty','Work'],hidden:[],collapsed:[],hiddenCount:0,banner:false,
+  });
+  const filters=nodes(tree,n=>n.type==='CardFilterContextProvider')[0].props.value;
+  assert.equal(filters.totalCards,1);
+  assert.equal(filters.visibleCards,1);
+});
+
+test('ungrouped lanes pass through the original array without indexing card IDs', () => {
+  fixture({'swimlane-group-by':'tag'});
+  const item=card('plain');
+  Object.defineProperty(item,'id',{get(){assert.fail('indexed an ungrouped lane');}});
+  const items=[item];
+  const tree=components.DraggableLane({
+    lane:lane('Work',items),laneIndex:0,collapseDir:'horizontal',swimlaneMode:'none',
+  });
+  const list=nodes(tree,n=>n.type===components.Items)[0];
+  assert.equal(list.props.items,items);
+  assert.equal(list.props.itemIndices,undefined);
+});
+
+test('filtered cards keep source indices while arrow keys follow the displayed order', () => {
+  for (const mode of ['none','tag']) {
+    fixture({'swimlane-group-by':mode});
+    const items=[card('hidden','#alpha'),card('b','#beta'),card('a','#alpha')];
+    globalThis.__w2Contexts.CardFilterContext={isActive:true,matches:item=>item.id!=='hidden'};
+    const tree=components.DraggableLane({lane:lane('Work',items),laneIndex:0,collapseDir:'horizontal'});
+    const displayed=nodes(tree,n=>n.type===components.Items).flatMap(group=>
+      nodes(components.Items(group.props),n=>n.type===components.DraggableItem));
+    assert.deepEqual(displayed.map(n=>n.props.itemIndex),mode==='none'?[1,2]:[2,1]);
+    const wrappers=displayed.map(n=>components.DraggableItem(n.props));
+    const focused=[];
+    const list={querySelectorAll:()=>elements};
+    const elements=wrappers.map(n=>({closest:()=>list,focus:()=>focused.push(n.props['data-item-id'])}));
+    wrappers.forEach((n,i)=>n.props.ref(elements[i]));
+    const keyDown=(i,key)=>wrappers[i].props.onKeyDown({key,target:elements[i],preventDefault(){},stopPropagation(){}});
+    keyDown(0,'ArrowDown');
+    keyDown(1,'ArrowUp');
+    assert.deepEqual(focused,mode==='none'?['a','b']:['b','a']);
+  }
+});
+
 test('grouped cards retain the original board indices used by editing, menus and dragging', () => {
   fixture({'swimlane-group-by':'tag'});
   const items = [card('a','#one'),card('b','#two'),card('c','#one')];
@@ -60,6 +110,32 @@ test('Tasks in-progress cards remain active in focus mode', () => {
   f.state.children=[lane('Doing',[ongoing])];
   const lanes=nodes(components.Kanban(f),n=>n.type===components.Lanes)[0];
   assert.deepEqual(lanes.props.focusVisibility.hidden,[]);
+});
+
+test('focus, tag grouping and overdue count read the same linked task without changing the board', () => {
+  const f=fixture({'focus-mode':'hide','lane-overdue-counter':true,'swimlane-group-by':'tag'});
+  const item=card('linked','[kanban-task:: [[Notes#^abc]]]');
+  item.data.taskBinding=true;
+  const saved=JSON.stringify(item);
+  const column=lane('Work',[item]);
+  f.state.children=[column];
+  const source={status:' ',title:'Report #team 📅 2020-01-02'};
+  f.view.plugin.taskBindings={store:{current:ref=>ref.blockId==='abc'?source:null}};
+  for (const closed of [false,true]) {
+    source.status=closed?'x':' ';
+    const tree=components.Kanban(f);
+    const lanes=nodes(tree,n=>n.type===components.Lanes)[0];
+    assert.deepEqual(lanes.props.focusVisibility.hidden,closed?['Work']:[]);
+    globalThis.__w2Contexts.CardFilterContext=nodes(tree,n=>n.type==='CardFilterContextProvider')[0].props.value;
+    const header=components.LaneHeader({lane:column,laneIndex:0});
+    const counter=nodes(header,n=>n.props?.className==='kanban-w2-overdue')[0];
+    assert.equal(counter.props['data-empty'],closed?'true':undefined);
+    assert.equal(counter.props.children[0],closed?'overdue 0':'overdue 1');
+    const result=components.DraggableLane({lane:column,laneIndex:0,collapseDir:'horizontal'});
+    const labels=nodes(result,n=>n.props?.className==='kanban-w2-swimlane-header').map(n=>n.props.children);
+    assert.deepEqual(labels,['#team']);
+    assert.equal(JSON.stringify(item),saved);
+  }
 });
 
 test('overdue counter reads Tasks due date from raw card text', () => {

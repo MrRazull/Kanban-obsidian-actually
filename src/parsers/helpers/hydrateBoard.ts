@@ -13,6 +13,9 @@ export function hydrateLane(stateManager: StateManager, lane: Lane) {
 }
 
 export function preprocessTitle(stateManager: StateManager, title: string) {
+  // All supported date/time syntaxes contain either '[' or '{'. Plain
+  // titles (including emoji dates from Tasks) need no preview regexes.
+  if (!title.includes('[') && !title.includes('{')) return title;
   const getDateColor = getDateColorFn(stateManager.getSetting('date-colors'));
   const dateTrigger = stateManager.getSetting('date-trigger');
   const dateFormat = stateManager.getSetting('date-format');

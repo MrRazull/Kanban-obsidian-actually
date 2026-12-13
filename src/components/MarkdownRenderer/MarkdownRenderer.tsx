@@ -72,7 +72,8 @@ export class BasicMarkdownRenderer extends Component {
 
   constructor(
     public view: KanbanView,
-    public markdown: string
+    public markdown: string,
+    private deferred = false
   ) {
     super();
     this.containerEl = createDiv(
@@ -83,7 +84,28 @@ export class BasicMarkdownRenderer extends Component {
   }
 
   onload() {
-    this.render();
+    if (!this.deferred) {
+      void this.render();
+      return;
+    }
+    // Reserve a line for a card outside the initial viewport, never expose raw Markdown.
+    this.containerEl.style.minHeight = '1.5em';
+    const capability = this.renderCapability;
+    const generation = this.view.previewQueue.generation;
+    // The card can be removed or unloaded before its turn.
+    const settled = capability.promise.catch(() => undefined);
+    this.view.previewQueue.add(async () => {
+      if (this.renderCapability !== capability || generation !== this.view.previewQueue.generation) return;
+      this.renderWhenVisible();
+      await settled;
+    });
+  }
+
+  renderWhenVisible() {
+    if (!this.deferred || !(this as any)._loaded || this.renderCapability.settled) return;
+    this.deferred = false;
+    this.containerEl.style.minHeight = '';
+    void this.render();
   }
 
   /**
@@ -104,12 +126,14 @@ export class BasicMarkdownRenderer extends Component {
 
   onunload() {
     // Компонент размонтирован во время рендера: ожидание должно завершиться.
+    this.observer?.disconnect();
     this.settleRender('cancel');
     super.onunload?.();
   }
 
   // eslint-disable-next-line react/require-render-return
   async render() {
+    const capability = this.renderCapability;
     this.containerEl.empty();
 
     // K11: у рендера всегда есть исход. Раньше reject/исключение оставляли
@@ -123,11 +147,13 @@ export class BasicMarkdownRenderer extends Component {
         this
       );
     } catch (e) {
+      if (this.renderCapability !== capability || capability.settled) return;
       console.error(e);
       this.settleRender('failure', e);
       return;
     }
 
+    if (this.renderCapability !== capability || capability.settled) return;
     this.renderCapability.resolve();
     if (!(this.view as any)?._loaded || !(this as any)._loaded) return;
 
@@ -156,6 +182,7 @@ export class BasicMarkdownRenderer extends Component {
     });
 
     containerEl.win.setTimeout(() => {
+      if (!(this as any)._loaded || this.renderCapability !== capability) return;
       this.observer.observe(containerEl, { box: 'border-box' });
     });
 
@@ -207,6 +234,7 @@ export class BasicMarkdownRenderer extends Component {
   }
 
   show() {
+    this.renderWhenVisible();
     const { wrapperEl, containerEl } = this;
     if (!wrapperEl) return;
     wrapperEl.append(containerEl);
@@ -224,9 +252,9 @@ export class BasicMarkdownRenderer extends Component {
 
   set(markdown: string) {
     if ((this as any)._loaded) {
+      this.unload();
       this.markdown = markdown;
       this.renderCapability = new PromiseCapability<void>();
-      this.unload();
       this.load();
     }
   }
@@ -322,7 +350,9 @@ export const MarkdownRenderer = memo(function MarkdownPreviewRenderer({
       return () => entityManager?.emitter.off('visibility-change', onVisibilityChange);
     }
 
-    const markdownRenderer = new BasicMarkdownRenderer(view, markdownString);
+    const markdownRenderer = new BasicMarkdownRenderer(
+      view, markdownString, !!entityId && view.takeDeferredPreview(entityId)
+    );
     markdownRenderer.wrapperEl = elRef.current;
 
     const preview = (renderer.current = view.addChild(markdownRenderer));
@@ -336,7 +366,7 @@ export const MarkdownRenderer = memo(function MarkdownPreviewRenderer({
     entityManager?.emitter.on('visibility-change', onVisibilityChange);
 
     return () => {
-      renderer.current?.renderCapability.resolve();
+      if (!entityId) renderer.current?.renderCapability.resolve();
       entityManager?.emitter.off('visibility-change', onVisibilityChange);
     };
   }, [view, entityId, entityManager]);
@@ -364,14 +394,25 @@ export const MarkdownRenderer = memo(function MarkdownPreviewRenderer({
   useEffect(() => {
     const preview = renderer.current;
     if (!preview) return;
-    preview.mark.unmark();
-    if (searchQuery && searchQuery.trim()) {
-      // Neutral date spans must not split a contiguous search highlight.
-      preview.mark.mark(searchQuery, {
-        acrossElements: !!preview.containerEl.querySelector('.kanban-w2-date-token'),
-      });
-    }
-  }, [searchQuery]);
+    let current = true;
+    const decorate = () => {
+      if (!current || renderer.current !== preview || !elRef.current) return;
+      preview.mark.unmark();
+      if (searchQuery?.trim()) {
+        preview.mark.mark(searchQuery, {
+          acrossElements: !!preview.containerEl.querySelector('.kanban-w2-date-token'),
+        });
+      }
+    };
+    if (preview.renderCapability.settled) decorate();
+    else preview.renderCapability.promise.then(() => {
+      if (!current || renderer.current !== preview || !elRef.current) return;
+      colorizeTags(elRef.current, getTagColor);
+      colorizeDates(elRef.current, getDateColor);
+      decorate();
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [searchQuery, markdownString, entityId, entityManager, getTagColor, getDateColor]);
 
   useEffect(() => {
     const preview = renderer.current;

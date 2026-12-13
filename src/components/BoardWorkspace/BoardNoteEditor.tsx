@@ -8,6 +8,7 @@ import type { WorkspaceNoteSnapshot } from '../../helpers/workspaceNotes';
 import { isTasksQueryDateControl, parseWorkspaceNotePreview } from '../../helpers/workspaceNotePreview';
 import { t } from '../../lang/helpers';
 import { KanbanContext } from '../context';
+import { Icon } from '../Icon/Icon';
 import { BoardNoteLiveEditor } from './BoardNoteLiveEditor';
 import { decorateWorkspaceTasksPreview } from './workspaceTasksPreview';
 
@@ -55,6 +56,7 @@ export interface BoardNoteFileChoice {
 }
 
 interface BoardNoteEditorProps {
+  editorId?: string;
   files: readonly BoardNoteFileChoice[];
   selectedPath: string;
   draft?: BoardNoteDraft;
@@ -97,7 +99,7 @@ function draftStateLabel(state: BoardNoteDraftSummary['state']) {
 }
 
 const MUTATING_TASK_CONTROL_SELECTOR =
-  '.task-list-item-checkbox, .tasks-edit, .tasks-add-update, .tasks-postpone';
+  '.task-list-item-checkbox, .tasks-edit, .tasks-add-update, .tasks-postpone, .tasks-more-actions';
 
 function getEventTargetElement(target: EventTarget | null): Element | undefined {
   const node = target as Node | null;
@@ -323,6 +325,7 @@ export function BoardNoteDraftList({
 }
 
 export function BoardNoteEditor({
+  editorId = 'kanban-working-note',
   files,
   selectedPath,
   draft,
@@ -418,6 +421,14 @@ export function BoardNoteEditor({
     onResumeDraft(key);
   };
 
+  const closeMore = (menu: HTMLDetailsElement | null) => {
+    if (!menu?.open) return;
+    menu.open = false;
+    menu.querySelector('summary')?.focus({ preventScroll: true });
+  };
+  const editorTabId = editorId + '-mode-';
+  const editorPanelId = editorId + '-panel-';
+
   return (
     <section
       className={`kanban-plugin__workspace-card-note${isExpanded ? ' is-expanded' : ''}`}
@@ -430,25 +441,23 @@ export function BoardNoteEditor({
             {text('Working note')}
             {selectedChoice && noteState && (
               <small data-workspace-note-state={noteState.kind} role="status">
-                {' \u00b7 '}{text(noteState.label)}
+                {text(noteState.label)}
               </small>
             )}
           </h3>
           {selectedChoice && (
-            <p className="kanban-plugin__workspace-note-path" dir="auto">
+            <p className="kanban-plugin__workspace-note-path" dir="auto" title={selectedChoice.path}>
+              <span aria-hidden="true"><Icon name="lucide-file-text" /></span>
               <strong>{selectedChoice.file.basename}</strong>
-              <code>{selectedChoice.path}</code>
             </p>
           )}
         </div>
         <div className="kanban-plugin__workspace-note-toolbar">
-          <button
-            type="button"
-            data-workspace-note-action="bind"
-            onClick={onBind}
-          >
-            {text('Bind an existing note')}
-          </button>
+          {!selectedChoice && files.length > 0 && (
+            <button type="button" data-workspace-note-action="bind" onClick={onBind}>
+              <span aria-hidden="true"><Icon name="lucide-link" /></span>{text('Link note')}
+            </button>
+          )}
           {selectedChoice && (
             <>
               <button
@@ -469,16 +478,50 @@ export function BoardNoteEditor({
                   onAddTask(selectedChoice.path);
                 }}
               >
-                {text('Add task')}
+                <span aria-hidden="true"><Icon name="lucide-plus" /></span>{text('Add task')}
               </button>
               <button
                 type="button"
                 data-workspace-note-action="toggle-expanded"
                 aria-expanded={isExpanded}
+                aria-label={text(isExpanded ? 'Collapse editor' : 'Expand editor')}
+                title={text(isExpanded ? 'Collapse editor' : 'Expand editor')}
                 onClick={onToggleExpanded}
               >
-                {text(isExpanded ? 'Collapse editor' : 'Expand editor')}
+                <span aria-hidden="true"><Icon name={isExpanded ? 'lucide-minimize-2' : 'lucide-maximize-2'} /></span>
               </button>
+              <details key={selectedChoice.path} className="kanban-plugin__workspace-note-more"
+                onFocusOut={(event) => {
+                  const next = event.relatedTarget as Node | null;
+                  if (next && !event.currentTarget.contains(next)) event.currentTarget.open = false;
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape' || event.isComposing || !event.currentTarget.open) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  closeMore(event.currentTarget);
+                }}
+              >
+                <summary title={text('More note actions')} aria-label={text('More note actions')}>
+                  <span aria-hidden="true"><Icon name="lucide-ellipsis" /></span>
+                </summary>
+                <div className="kanban-plugin__workspace-note-options">
+                  <code dir="auto">{selectedChoice.path}</code>
+                  <button type="button" data-workspace-note-action="bind"
+                    onClick={(event) => {
+                      closeMore(event.currentTarget.closest('details'));
+                      onBind();
+                    }}
+                  ><span aria-hidden="true"><Icon name="lucide-link" /></span>{text('Link note')}</button>
+                  {isEditing && <button type="button" data-workspace-note-action="close-editor"
+                    onClick={(event) => {
+                      closeMore(event?.currentTarget.closest('details'));
+                      onClose(selectedChoice.path);
+                      if (isExpanded) onToggleExpanded();
+                    }}
+                  ><span aria-hidden="true"><Icon name="lucide-x" /></span>{text('Close editor')}</button>}
+                </div>
+              </details>
             </>
           )}
         </div>
@@ -540,27 +583,49 @@ export function BoardNoteEditor({
 
           {isEditing && (
             <>
-              <div className="kanban-plugin__workspace-note-mode" role="tablist" aria-label={text('Note content')}>
+              <div className="kanban-plugin__workspace-note-mode" role="tablist" aria-label={text('Note content')}
+                onKeyDown={(event) => {
+                  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const mode = event.key === 'Home' ? 'live' : event.key === 'End' ? 'markdown'
+                    : editorMode === 'live' ? 'markdown' : 'live';
+                  focusMarkdownRef.current = false;
+                  if (mode === 'live') setLiveEditorUnavailable(false);
+                  setEditorMode(mode);
+                  event.currentTarget.querySelector<HTMLButtonElement>('[data-mode="' + mode + '"]')?.focus();
+                }}
+              >
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={editorMode === 'markdown'}
-                  data-workspace-note-action="markdown"
-                  onClick={() => {
-                    focusMarkdownRef.current = true;
-                    setEditorMode('markdown');
-                  }}
-                >
-                  {text('Markdown')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
+                  id={editorTabId + 'live'}
+                  aria-controls={editorPanelId + 'live'}
+                  tabIndex={editorMode === 'live' ? 0 : -1}
                   aria-selected={editorMode === 'live'}
+                  data-mode="live"
                   data-workspace-note-action="preview"
                   onClick={openPreview}
                 >
                   {text('Rendered view')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id={editorTabId + 'markdown'}
+                  aria-controls={editorPanelId + 'markdown'}
+                  tabIndex={editorMode === 'markdown' ? 0 : -1}
+                  aria-selected={editorMode === 'markdown'}
+                  data-mode="markdown"
+                  data-workspace-note-action="markdown"
+                  onClick={() => {
+                    focusMarkdownRef.current = true;
+                    setEditorMode('markdown');
+                    if (editorMode === 'markdown') editorRef.current?.focus();
+                  }}
+                >
+                  {text('Markdown')}
                 </button>
               </div>
 
@@ -570,8 +635,9 @@ export function BoardNoteEditor({
                 </p>
               )}
 
-              <label className="kanban-plugin__workspace-note-editor-label" hidden={editorMode !== 'markdown'}>
-                <span>{text('Note content')}</span>
+              <div role="tabpanel" className="kanban-plugin__workspace-note-panel" id={editorPanelId + 'markdown'}
+                aria-labelledby={editorTabId + 'markdown'} hidden={editorMode !== 'markdown'}>
+              <label className="kanban-plugin__workspace-note-editor-label">
                 <textarea
                   ref={editorRef}
                   rows={12}
@@ -590,6 +656,9 @@ export function BoardNoteEditor({
                   }}
                 />
               </label>
+              </div>
+              <div role="tabpanel" className="kanban-plugin__workspace-note-panel" id={editorPanelId + 'live'}
+                aria-labelledby={editorTabId + 'live'} hidden={editorMode !== 'live'}>
               {!liveEditorUnavailable && !draft?.loading && (
                 <BoardNoteLiveEditor
                   markdown={draft?.text || ''}
@@ -606,6 +675,7 @@ export function BoardNoteEditor({
                   }}
                 />
               )}
+              </div>
 
               {isReconciling && draft.snapshot && (
                 <details className="kanban-plugin__workspace-note-merge-base" data-workspace-note-merge-base open>
@@ -647,13 +717,7 @@ export function BoardNoteEditor({
                       {text('Retry loading note')}
                     </button>
                   )}
-                <button
-                  type="button"
-                  data-workspace-note-action="close-editor"
-                  onClick={() => onClose(selectedChoice.path)}
-                >
-                  {text('Close editor')}
-                </button>
+
               </div>
             </>
           )}
@@ -661,14 +725,20 @@ export function BoardNoteEditor({
       ) : files.length === 0 ? (
         <div className="kanban-plugin__workspace-note-empty">
           <p className="kanban-plugin__workspace-note-hint">{text('No linked working note.')}</p>
+          <div className="kanban-plugin__workspace-note-actions">
           <button
             type="button"
+            className="kanban-plugin__workspace-primary"
             data-workspace-note-action="create"
             disabled={creationStatus?.kind === 'creating'}
             onClick={onCreate}
           >
-            {text(creationStatus?.kind === 'creating' ? 'Creating note…' : 'Create note')}
+            <span aria-hidden="true"><Icon name="lucide-plus" /></span>{text(creationStatus?.kind === 'creating' ? 'Creating note…' : 'Create note')}
           </button>
+          <button type="button" data-workspace-note-action="bind" disabled={creationStatus?.kind === 'creating'} onClick={onBind}>
+            <span aria-hidden="true"><Icon name="lucide-link" /></span>{text('Link note')}
+          </button>
+          </div>
         </div>
       ) : (
         <p className="kanban-plugin__workspace-note-hint">{text('Select a note to edit.')}</p>

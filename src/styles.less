@@ -1,4 +1,6 @@
 @import './features/noteCapture.less';
+@import './features/taskBindingPicker.less';
+@import './components/Item/BoundTask.less';
 @import 'choices.js/public/assets/styles/choices.css';
 @import './components/Editor/flatpickr/flatpickr.min.css';
 
@@ -1193,104 +1195,197 @@ button.kanban-plugin__cancel-action-button {
 .kanban-plugin__settings-panel {
   .kanban-plugin__settings-heading {
     margin: 0 0 6px;
+    overflow-wrap: anywhere;
   }
 
   .kanban-plugin__settings-search {
-    margin: 18px 0;
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    margin: 6px 0 0;
+    padding: 10px 0;
+    background: var(--background-primary);
+    border-bottom: 1px solid var(--background-modifier-border);
 
     .search-input-container {
+      flex: 1 1 10rem;
+      min-width: 0;
       width: 100%;
     }
-  }
 
-  .kanban-plugin__settings-primary {
-    margin-block-end: 16px;
-    padding: 12px 16px 4px;
-    border: var(--border-width) solid var(--background-modifier-border);
-    border-radius: var(--radius-l);
-    background: var(--background-secondary);
-
-    > h4 {
-      margin: 0;
-      font-size: var(--font-ui-medium);
-    }
-
-    .setting-item:first-of-type {
-      border-top: 0;
+    input[type='search'] {
+      width: 100%;
+      height: 32px;
+      border-radius: 8px;
     }
   }
 
-  .setting-item {
-    gap: 8px 12px;
-  }
-
-  .setting-item-info {
-    flex: 1 1 190px;
-    width: auto;
-    min-width: 0;
-    max-width: none;
-  }
-
-  .setting-item-control {
+  .kanban-plugin__settings-search-line,
+  .kanban-plugin__settings-filter-list,
+  .kanban-plugin__settings-results,
+  .kanban-plugin__settings-nav {
+    display: flex;
     flex-wrap: wrap;
-    min-width: 0;
-    max-width: 100%;
+    align-items: center;
+    gap: 5px;
   }
 
-  .kanban-plugin__settings-inherit {
-    white-space: normal;
-    height: auto;
-    padding-block: 4px;
+  .kanban-plugin__settings-search-line {
+    align-items: flex-start;
+    position: relative;
+    gap: 8px;
   }
 
-  .kanban-plugin__w2-scope {
-    margin-top: 4px;
-    color: var(--text-muted);
+  .kanban-plugin__settings-nav,
+  .kanban-plugin__settings-results {
+    margin-top: 9px;
   }
 
-  .kanban-plugin__settings-more > summary,
-  .kanban-plugin__settings-search-filters > summary {
-    width: fit-content;
-    max-width: 100%;
-    cursor: pointer;
-    margin-block: 6px;
-    padding: 4px;
-    border-radius: var(--radius-s);
-
-    &:focus-visible {
-      outline: 2px solid var(--interactive-accent);
-    }
-  }
-
-  .kanban-plugin__settings-search-filters > summary {
+  .kanban-plugin__settings-results {
+    justify-content: space-between;
     font-size: var(--font-ui-small);
     color: var(--text-muted);
   }
 
-  .kanban-plugin__settings-more {
-    border-top: var(--border-width) solid var(--background-modifier-border);
+  .kanban-plugin__settings-search-filters {
+    &[open] { flex: 1 1 100%; }
 
     > summary {
-      font-weight: var(--font-semibold);
+      width: fit-content;
+      display: list-item;
+      line-height: 22px;
+      cursor: pointer;
+      user-select: none;
     }
   }
 
-  .kanban-plugin__settings-filtering .kanban-plugin__settings-more-content {
-    > h3,
-    > h4,
-    > br {
-      display: none;
+  .kanban-plugin__settings-filter-list {
+    margin-top: 6px;
+  }
+
+  .kanban-plugin__settings-search button,
+  .kanban-plugin__settings-search-filters > summary,
+  .kanban-plugin__settings-inherit,
+  .kanban-plugin__settings-presets button {
+    background: var(--background-secondary);
+    color: var(--text-normal);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 8px;
+    font-size: var(--font-ui-small);
+    font-weight: var(--font-medium);
+    min-height: 30px;
+    height: auto;
+    max-width: 100%;
+    padding: 4px 10px;
+    white-space: normal;
+    box-shadow: none;
+
+    &:hover {
+      background: var(--background-modifier-hover);
     }
+
+    &[aria-pressed='true'] {
+      border-color: var(--interactive-accent);
+      color: var(--text-on-accent);
+      background: var(--interactive-accent);
+    }
+  }
+
+  :is(button, summary, select, input, textarea, .checkbox-container, .clickable-icon):focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 2px;
+  }
+
+  .kanban-plugin__settings-group > h4 {
+    margin: 20px 0 4px;
+    color: var(--text-normal);
+    font-size: var(--font-ui-medium);
+  }
+
+  .setting-item {
+    gap: 9px 14px;
+    align-items: center;
+    scroll-margin-top: 155px;
+    padding-block: 14px;
+  }
+
+  .setting-item-info {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    overflow-wrap: anywhere;
+  }
+
+  .setting-item-control {
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+
+    > :is(input, select, textarea) {
+      max-width: 100%;
+      min-width: 0;
+    }
+
+    > textarea {
+      width: min(320px, 100%);
+      resize: vertical;
+    }
+  }
+
+  [data-kanban-setting='subtask-display'] .setting-item-control {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    justify-items: end;
+    font-size: var(--font-ui-small);
+
+    button { grid-column: 1 / -1; }
+  }
+
+  .kanban-plugin__settings-inherit {
+    color: var(--text-normal);
+    font-size: var(--font-ui-smaller);
+    order: 2;
+  }
+
+  .kanban-plugin__w2-scope {
+    margin-top: 4px;
+    font-size: var(--font-ui-smaller);
+    color: var(--text-muted);
+  }
+
+  [data-kanban-source='board'] .kanban-plugin__w2-scope:last-child {
+    color: var(--text-normal);
+    font-weight: var(--font-medium);
+  }
+
+  .kanban-plugin__settings-list-source {
+    padding: 2px 0 8px;
+    border: 0;
+  }
+
+  .kanban-plugin__settings-group > p,
+  .kanban-plugin__settings-presets > p {
+    margin: 8px 0;
   }
 
   [hidden],
-  .kanban-plugin__settings-search-notice:empty,
+  .kanban-plugin__settings-presets p:empty,
   .kanban-plugin__settings-save-status:empty {
-    display: none;
+    display: none !important;
   }
 
-  .kanban-plugin__settings-save-status {
+  .kanban-plugin__settings-save-status,
+  .kanban-plugin__settings-error {
     color: var(--text-error);
+  }
+}
+
+@media (max-height: 560px), (max-width: 520px) {
+  .kanban-plugin__settings-panel .kanban-plugin__settings-search {
+    position: static;
   }
 }
 
@@ -2479,3 +2574,6 @@ body:not(.native-scrollbars) .kanban-plugin__scroll-container::-webkit-scrollbar
 @import './components/boardWorkflowPresentation.less';
 @import './components/boardWorkflowTasks.less';
 @import './components/BoardWorkspace/styles.less';
+@import './components/boardActions.less';
+
+@import './settings/nestedSettings.less';

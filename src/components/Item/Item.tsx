@@ -25,6 +25,7 @@ import { c } from '../helpers';
 import { getPriorityLevel } from '../Lane/swimlanes';
 import { EditState, EditingState, Item, isEditing } from '../types';
 import { ItemCheckbox } from './ItemCheckbox';
+import { BoundTask } from './BoundTask';
 import { ItemContent } from './ItemContent';
 import { useItemMenu } from './ItemMenu';
 import { ItemMenuButton } from './ItemMenuButton';
@@ -48,7 +49,7 @@ export interface ItemInnerProps {
   searchQuery?: string;
 }
 
-const ItemInner = memo(function ItemInner({
+const OrdinaryItem = memo(function OrdinaryItem({
   item,
   shouldMarkItemsComplete,
   isMatch,
@@ -203,6 +204,7 @@ export const DraggableItem = memo(function DraggableItem(props: DraggableItemPro
   const { stateManager } = useContext(KanbanContext);
 
   const { itemIndex, ...innerProps } = props;
+  const ItemInner: typeof OrdinaryItem = props.item.data.taskBinding ? BoundTask : OrdinaryItem;
 
   const bindHandle = useDragHandle(measureRef, measureRef);
 

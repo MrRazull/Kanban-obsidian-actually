@@ -1,3 +1,5 @@
+import { getLanguage } from 'obsidian';
+
 import ar from './locale/ar';
 import cz from './locale/cz';
 import da from './locale/da';
@@ -50,13 +52,10 @@ const localeMap: { [k: string]: Partial<Lang> } = {
   zh: zhCN,
 };
 
-const lang = window.localStorage.getItem('language');
-const locale = localeMap[lang || 'en'];
+// New profiles can inherit the system language without a stored preference.
+const lang = getLanguage?.() || window.localStorage.getItem('language') || 'en';
+const locale = localeMap[lang] || localeMap[lang.split('-')[0]] || en;
 
 export function t(str: keyof typeof en): string {
-  if (!locale) {
-    console.error('Error: kanban locale not found', lang);
-  }
-
-  return (locale && locale[str]) || en[str];
+  return locale[str] || en[str];
 }

@@ -131,11 +131,15 @@ export const LaneHeader = memo(function LaneHeader({
   const taskSettings = getTasksPluginSettings(stateManager.app)?.statusSettings ?? null;
   const done = collectDoneSymbols(taskSettings);
   const cancelled = collectCancelledSymbols(taskSettings);
-  const overdueCards = overdueEnabled ? lane.children.map((item) => ({
-    checked: item.data.checked, checkChar: item.data.checkChar,
-    completed: getCheckCharKind(item.data.checkChar, done, cancelled) !== 'open',
-    dateISO: getCardDueDateISO(item.data.titleRaw, item.data.metadata.date?.format('YYYY-MM-DD')),
-  })) : [];
+  const overdueCards = overdueEnabled ? lane.children.map((item) => {
+    const source = item.data.taskBinding ? cardFilter?.boundRow?.(item) : undefined;
+    const checkChar = source?.status ?? item.data.checkChar;
+    return {
+      checked: item.data.checked, checkChar,
+      completed: getCheckCharKind(checkChar, done, cancelled) !== 'open',
+      dateISO: getCardDueDateISO(source?.title ?? item.data.titleRaw, item.data.metadata.date?.format('YYYY-MM-DD')),
+    };
+  }) : [];
   const overdueCount = overdueEnabled
     ? countOverdueCards(
         overdueCards,
@@ -144,7 +148,7 @@ export const LaneHeader = memo(function LaneHeader({
       )
     : 0;
   const workflowMatches =
-    workflowUi && !stateManager.getSetting('hide-card-count') && cardFilter?.isActive
+    !stateManager.getSetting('hide-card-count') && cardFilter?.isActive
     ? lane.children.reduce((count, item) => count + Number(cardFilter.matches(item)), 0)
     : null;
 
@@ -223,6 +227,7 @@ export const LaneHeader = memo(function LaneHeader({
         <LaneLimitCounter
           editState={editState}
           itemCount={lane.children.length}
+          matches={workflowUi ? null : workflowMatches}
           maxItems={lane.data.maxItems}
         />
 

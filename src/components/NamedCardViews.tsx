@@ -1,5 +1,5 @@
 import { Notice } from 'obsidian';
-import { useContext, useState } from 'preact/compat';
+import { useContext, useRef, useState } from 'preact/compat';
 import { KanbanView } from 'src/KanbanView';
 import { StateManager } from 'src/StateManager';
 import {
@@ -14,7 +14,7 @@ import {
 import { normalizeTag } from 'src/helpers/cardFilters';
 import { t } from 'src/lang/helpers';
 
-import { CardFilterContext, KanbanContext } from './context';
+import { CardFilterContext } from './context';
 import { c } from './helpers';
 import { Icon } from './Icon/Icon';
 
@@ -42,7 +42,8 @@ export function NamedCardViewsBar({
   compact?: boolean;
 }) {
   const context = useContext(CardFilterContext);
-  const workflowUi = useContext(KanbanContext)?.workflowUi === true;
+  const nameRef = useRef<HTMLInputElement>(null);
+  const pickerRef = useRef<HTMLSelectElement>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -52,7 +53,15 @@ export function NamedCardViewsBar({
   const [status, setStatus] = useState<NamedCardViewStatus | ''>('');
   const [period, setPeriod] = useState<NamedCardViewPeriod | ''>('');
 
-  const actionContent = (label: string, icon: string) => compact ? <Icon name={icon} /> : label;
+  const actionContent = (label: string, icon: string) => <><Icon name={icon} />{!compact && label}</>;
+  const showEditor = () => {
+    setIsEditorOpen(true);
+    view.getWindow().requestAnimationFrame(() => nameRef.current?.focus());
+  };
+  const endEditor = () => {
+    setIsEditorOpen(false);
+    pickerRef.current?.focus();
+  };
 
   const rawGlobal = view.plugin.settings[SETTINGS_KEY];
   const rawBoard = stateManager.state?.data?.settings?.[SETTINGS_KEY];
@@ -76,7 +85,7 @@ export function NamedCardViewsBar({
     setTag('');
     setStatus('');
     setPeriod('');
-    setIsEditorOpen(true);
+    showEditor();
   };
 
   const beginEdit = () => {
@@ -87,7 +96,7 @@ export function NamedCardViewsBar({
     setTag(selected.definition.conditions.tag || '');
     setStatus(selected.definition.conditions.status || '');
     setPeriod(selected.definition.conditions.period || '');
-    setIsEditorOpen(true);
+    showEditor();
   };
 
   const saveDefinition = async () => {
@@ -142,7 +151,7 @@ export function NamedCardViewsBar({
 
       setEditingId(definition.id);
       context.setActiveNamedViewId(definition.id);
-      setIsEditorOpen(false);
+      endEditor();
       new Notice(t('Saved view saved.'));
     } catch (error) {
       console.error('[kanban] named view save failed', error);
@@ -187,7 +196,7 @@ export function NamedCardViewsBar({
         remainingBoardDefinitions
       ).some((entry) => entry.id === editingId);
       if (!stillExists) context.setActiveNamedViewId(null);
-      setIsEditorOpen(false);
+      endEditor();
       setEditingId(null);
       new Notice(t('Saved view deleted.'));
     } catch (error) {
@@ -200,14 +209,16 @@ export function NamedCardViewsBar({
 
   return (
     <>
-      <div className={c('card-filters')} role="toolbar" aria-label={t('Saved views')}>
+      <div className={c('card-filters')} role="group" aria-label={t('Saved views')}>
+        <label>{t('Saved views')}
         <select
+          ref={pickerRef}
           className={c('card-filter-preset')}
           aria-label={t('Saved views')}
           value={context.activeNamedViewId || ''}
           onChange={(event) => context.setActiveNamedViewId((event.target as HTMLSelectElement).value || null)}
         >
-          <option value="">{workflowUi ? t('View: default') : compact ? t('View: all cards') : t('All cards')}</option>
+          <option value="">{t('Default view')}</option>
           {context.namedViews.map((entry) => (
             <option key={entry.key} value={entry.id || entry.key} disabled={!entry.valid}>
               {entry.name}{entry.scope === 'board' ? ` · ${t('This board')}` : ''}{!entry.valid ? ` · ${t('Unavailable')}` : ''}
@@ -219,25 +230,25 @@ export function NamedCardViewsBar({
             </option>
           )}
         </select>
-        <button type="button" onClick={beginNew}
+        </label>
+        {!isEditorOpen && <button type="button" onClick={beginNew}
           className={compact ? c('toolbar-action') : undefined}
           aria-label={t('Create saved view')} title={t('Create saved view')}>
-          {actionContent(t('Create saved view'), 'lucide-bookmark-plus')}
-        </button>
-        <button type="button" onClick={beginEdit} disabled={!selected?.valid}
+          {actionContent(t('New view'), 'lucide-bookmark-plus')}
+        </button>}
+        {!isEditorOpen && selected?.valid && <button type="button" onClick={beginEdit}
           className={compact ? c('toolbar-action') : undefined}
           aria-label={t('Edit selected view')} title={t('Edit selected view')}>
-          {actionContent(t('Edit selected view'), 'lucide-pencil')}
-        </button>
-        <button
+          {actionContent(t('Edit'), 'lucide-pencil')}
+        </button>}
+        {context.activeNamedViewId !== null && <button
           type="button"
           onClick={() => context.setActiveNamedViewId(null)}
-          disabled={context.activeNamedViewId === null}
           className={compact ? c('toolbar-action') : undefined}
           aria-label={t('Clear active view')} title={t('Clear active view')}
         >
           {actionContent(t('Clear active view'), 'lucide-rotate-ccw')}
-        </button>
+        </button>}
         {context.activeNamedViewId !== null && (
           <span className={c('card-filter-count')} aria-live="polite">
             {`${context.visibleCards}/${context.totalCards}`}
@@ -249,10 +260,17 @@ export function NamedCardViewsBar({
       </div>
 
       {isEditorOpen && (
-        <div className={`${c('card-filters')} ${c('saved-view-editor')}`} role="group" aria-label={t('Edit selected view')}>
+        <div className={`${c('card-filters')} ${c('saved-view-editor')}`} role="group"
+          aria-label={editingId ? t('Edit selected view') : t('New view')}
+          onKeyDown={(event) => {
+            if (isSaving || event.isComposing || event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            endEditor();
+          }}>
           <label>
             {t('View name')}
-            <input value={name} onInput={(event) => setName((event.target as HTMLInputElement).value)} />
+            <input value={name} ref={nameRef} required onInput={(event) => setName((event.target as HTMLInputElement).value)} />
           </label>
           <label>
             {t('Filter by tag')}
@@ -286,9 +304,9 @@ export function NamedCardViewsBar({
               <option value="board">{t('This board')}</option>
             </select>
           </label>
-          <button type="button" onClick={() => void saveDefinition()} disabled={isSaving}>{t('Save view')}</button>
-          <button type="button" onClick={() => void deleteDefinition()} disabled={isSaving || !canDelete}>{t('Delete saved view')}</button>
-          <button type="button" onClick={() => setIsEditorOpen(false)} disabled={isSaving}>{t('Cancel')}</button>
+          <button type="button" className="mod-cta" onClick={() => void saveDefinition()} disabled={isSaving || !name.trim()}>{t('Save view')}</button>
+          <button type="button" onClick={endEditor} disabled={isSaving}>{t('Cancel')}</button>
+          {canDelete && <button type="button" className={c('delete-view')} onClick={() => void deleteDefinition()} disabled={isSaving}>{t('Delete saved view')}</button>}
         </div>
       )}
     </>

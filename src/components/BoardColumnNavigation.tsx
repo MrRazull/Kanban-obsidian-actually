@@ -118,6 +118,8 @@ export function BoardColumnNavigation({ scrollRootRef }: BoardColumnNavigationPr
     let rootObserver: MutationObserver | null = null;
     let laneObserver: MutationObserver | null = null;
     let disposed = false;
+    const host = root.ownerDocument.defaultView || window;
+    let updateFrame: number | undefined;
 
     const setNavigationFromDom = () => {
       if (disposed) return;
@@ -139,7 +141,15 @@ export function BoardColumnNavigation({ scrollRootRef }: BoardColumnNavigationPr
       if (!scrollContainer) return;
 
       if (typeof ResizeObserver !== 'undefined') {
-        resizeObserver = new ResizeObserver(setNavigationFromDom);
+        // Showing navigation itself changes the available height. Do not write
+        // layout from the same resize delivery, even when all lanes resize.
+        resizeObserver = new ResizeObserver(() => {
+          if (disposed || updateFrame !== undefined) return;
+          updateFrame = host.requestAnimationFrame(() => {
+            updateFrame = undefined;
+            setNavigationFromDom();
+          });
+        });
         resizeObserver.observe(scrollContainer);
         scrollContainer.querySelectorAll<HTMLElement>(LANE_SELECTOR).forEach((lane) => {
           resizeObserver?.observe(lane);
@@ -185,6 +195,7 @@ export function BoardColumnNavigation({ scrollRootRef }: BoardColumnNavigationPr
 
     return () => {
       disposed = true;
+      if (updateFrame !== undefined) host.cancelAnimationFrame(updateFrame);
       scrollContainer?.removeEventListener('scroll', setNavigationFromDom);
       rootObserver?.disconnect();
       laneObserver?.disconnect();

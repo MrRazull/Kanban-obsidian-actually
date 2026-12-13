@@ -4,7 +4,6 @@ import {
   DropdownComponent,
   Modal,
   PluginSettingTab,
-  SearchComponent,
   Setting,
   ToggleComponent,
 } from 'obsidian';
@@ -16,20 +15,6 @@ import {
   getDefaultDateFormat,
   getDefaultTimeFormat,
 } from './components/helpers';
-import { parseArchiveLimit } from './helpers/archiveLimit';
-import {
-  BoardStructurePreset,
-  formatPresetsText,
-  normalizeBoardStructurePresets,
-  parsePresetsText,
-} from './helpers/boardStructurePresets';
-import { CardFilterState } from './helpers/cardFilters';
-import {
-  SettingsScope,
-  filterSettingsEntries,
-  normalizeSettingsQuery,
-  type SettingsSearchEntry,
-} from './helpers/settingsSearch';
 import {
   DataKey,
   DateColor,
@@ -45,6 +30,14 @@ import {
   TagSortSettingTemplate,
 } from './components/types';
 import { getParentWindow } from './dnd/util/getWindow';
+import { parseArchiveLimit } from './helpers/archiveLimit';
+import {
+  BoardStructurePreset,
+  formatPresetsText,
+  normalizeBoardStructurePresets,
+  parsePresetsText,
+} from './helpers/boardStructurePresets';
+import { CardFilterState } from './helpers/cardFilters';
 import { t } from './lang/helpers';
 import KanbanPlugin from './main';
 import { frontmatterKey } from './parsers/common';
@@ -62,35 +55,39 @@ import { cleanUpDateSettings, renderDateSettings } from './settings/DateColorSet
 import { cleanupMetadataSettings, renderMetadataSettings } from './settings/MetadataSettings';
 import { cleanUpTagSettings, renderTagSettings } from './settings/TagColorSettings';
 import { cleanUpTagSortSettings, renderTagSortSettings } from './settings/TagSortSettings';
+import { type SettingsGroup, createSettingsPanel } from './settings/settingsPanel';
+import { renderTaskBindingSettings } from './settings/taskBindingSettings';
 import {
-  W2Group,
   W2KanbanSettings,
+  W2SettingDescriptor,
+  W2SettingKey,
   W2ViewSettings,
-  W2_GROUP_LABELS,
-  W2_SETTINGS_CATALOG,
   W2_IMPLEMENTED_SETTING_KEYS,
+  W2_SETTINGS_CATALOG,
   W2_SUBTASK_FIELDS,
   W2_SUBTASK_LABEL_KEYS,
   W2_UI_KEYS,
-  W2SettingDescriptor,
-  W2SettingKey,
+  formatKanbanCardTemplatesText,
   formatSectionMapText,
   getDefaultW2KanbanSettings,
   getDefaultW2Paths,
   getW2SettingDescriptor,
-  normalizeLaneList,
   normalizeBoardStyle,
   normalizeCardCreationDate,
+  normalizeLaneList,
   normalizeSubtaskDisplay,
   normalizeVaultPath,
-  formatKanbanCardTemplatesText,
   parseKanbanCardTemplates,
   parseSectionMapText,
   reportW2SettingProblem,
 } from './settings/w2Settings';
 
 const numberRegEx = /^\d+(?:\.\d+)?$/;
-const PRIMARY_W2_SETTINGS: W2SettingKey[] = ['board-style', 'board-workflow-ui', 'card-creation-date'];
+const PRIMARY_W2_SETTINGS: W2SettingKey[] = [
+  'board-style',
+  'board-workflow-ui',
+  'card-creation-date',
+];
 
 function normalizeW2ControlValue(key: W2SettingKey, value: unknown): unknown {
   if (key === 'board-style') return normalizeBoardStyle(value);
@@ -153,6 +150,11 @@ export interface KanbanSettings extends W2KanbanSettings {
   'tag-action'?: 'kanban' | 'obsidian';
   'tag-colors'?: TagColor[];
   'tag-sort'?: TagSort[];
+  // Global only. Do not add these to settingKeyLookup (board frontmatter).
+  'task-link-board'?: string;
+  'task-link-open'?: string;
+  'task-link-done'?: string;
+  'task-link-auto'?: boolean;
   'time-format'?: string;
   'time-trigger'?: string;
   'debug-logging'?: boolean;
@@ -265,6 +267,7 @@ export class SettingsManager {
   private settingsRevision = 0;
   private w2SaveStatus: HTMLElement | null = null;
   private settingSourceUpdates: Array<() => void> = [];
+  private resetting = false;
   private readonly settingsWindow = window;
 
   constructor(plugin: KanbanPlugin, config: SettingsManagerConfig, settings: KanbanSettings) {
@@ -276,6 +279,7 @@ export class SettingsManager {
   }
 
   applySettingsUpdate(spec: Spec<KanbanSettings>) {
+    if (this.resetting) return;
     this.settingsWindow.clearTimeout(this.applyDebounceTimer);
     this.settings = update(this.settings, spec);
     const next = this.settings;
@@ -290,7 +294,9 @@ export class SettingsManager {
           this.settings = this.acceptedSettings;
           this.settingSourceUpdates.forEach((refresh) => refresh());
         }
-        this.w2SaveStatus?.setText(t('Settings were not saved. Reopen this panel to reload saved values.'));
+        this.w2SaveStatus?.setText(
+          t('Settings were not saved. Reopen this panel to reload saved values.')
+        );
       } else {
         this.acceptedSettings = next;
         this.w2SaveStatus?.setText('');
@@ -307,6 +313,7 @@ export class SettingsManager {
   }
 
   constructUI(contentEl: HTMLElement, heading: string, local: boolean) {
+    if (this.win) this.cleanUp();
     this.win = contentEl.win;
     this.settingSourceUpdates = [];
 
@@ -317,415 +324,412 @@ export class SettingsManager {
       cls: 'setting-item-description',
       text: local
         ? t('These settings will take precedence over the default Kanban board settings.')
-        : t('Set the default Kanban board settings. Settings can be overridden on a board-by-board basis.'),
+        : t(
+            'Set the default Kanban board settings. Settings can be overridden on a board-by-board basis.'
+          ),
     });
-    const search = contentEl.createDiv({ cls: c('settings-search') });
-    const primary = contentEl.createDiv({ cls: c('settings-primary') });
-    primary.createEl('h4', { text: t('Appearance and cards') });
+    const onShow = new Map<HTMLElement, () => void>();
+    const panel = createSettingsPanel(
+      contentEl,
+      local,
+      onShow,
+      (key: keyof KanbanSettings) => {
+        if (local && this.settings[key] !== undefined) return 'local';
+        return (local ? this.plugin.settings : this.settings)[key] !== undefined
+          ? 'global'
+          : 'default';
+      },
+      (group) => {
+        this.constructAdvancedSettings(contentEl, local, group, onShow);
+        if (!local)
+          this.constructBoardStructurePresetSettings(
+            group('templates', t('Board structure presets'))
+          );
+      }
+    );
+    this.settingSourceUpdates.push(panel.refreshOverrides);
+    const primary = panel.group('main', t('Appearance and cards'));
     for (const key of PRIMARY_W2_SETTINGS) {
       const descriptor = getW2SettingDescriptor(key);
-      if (descriptor) this.buildW2SettingRow(primary, descriptor, local, true);
+      if (descriptor) this.buildW2SettingRow(primary, descriptor, local);
     }
     this.constructCheckboxSetting(primary, local);
+    if (!local && this.plugin.runtime?.boardFiles) {
+      const links = panel.group('main', 'Привязанные задачи Tasks');
+      this.cleanupFns.push(renderTaskBindingSettings(links, this));
+    }
     this.w2SaveStatus = contentEl.createEl('p', {
       cls: `setting-item-description ${c('settings-save-status')}`,
       attr: { role: 'status' },
     });
-
-    const more = contentEl.createEl('details', { cls: c('settings-more') });
-    more.createEl('summary', { text: t('Other settings') });
-    const moreContent = more.createDiv({ cls: c('settings-more-content') });
-    let rendered = false;
-    const renderMore = () => {
-      if (rendered) return;
-      rendered = true;
-      this.constructAdvancedSettings(moreContent, local);
-      if (!local) this.constructBoardStructurePresetSettings(moreContent);
-    };
-    more.addEventListener('toggle', () => {
-      if (more.open) renderMore();
-    });
-    this.attachSettingsSearch(search, primary, more, renderMore, local);
   }
 
-  private constructCheckboxSetting(contentEl: HTMLElement, local: boolean) {
-    const key = 'show-checkboxes';
-    const setting = new Setting(contentEl)
-      .setName(t('Display card checkbox'))
-      .setDesc(t('When toggled, a checkbox will be displayed with each card'));
-    setting.settingEl.dataset.kanbanSetting = key;
-    let toggleComponent!: ToggleComponent;
-    setting.addToggle((toggle) => {
-      toggleComponent = toggle;
-      const [value, globalValue] = this.getSetting(key, local);
-      toggle.setValue(Boolean(value === undefined ? globalValue : value));
-      toggle.onChange((next) => this.applySettingsUpdate({ [key]: { $set: next } }));
-    });
-    if (local) {
-      this.addPrimaryInheritance(setting, key, () => {
-        const [, globalValue] = this.getSetting(key, true);
-        toggleComponent.setValue(Boolean(globalValue));
-      });
-    } else {
-      addW2ResetButton({
-        setting,
-        manager: this,
-        key,
-        onReset: () => toggleComponent.setValue(false),
-      });
-    }
-  }
-
-  private addPrimaryInheritance(setting: Setting, key: keyof KanbanSettings, onReset?: () => void) {
+  private addInheritance(setting: Setting, key: keyof KanbanSettings, restore: () => void) {
     const source = addW2ScopeNote(setting, '');
     let control!: HTMLButtonElement;
     setting.addButton((button) => {
       control = button.buttonEl;
       control.addClass(c('settings-inherit'));
       button.setButtonText(t('Use all-board setting')).onClick(() => {
-        onReset?.();
-        // Some native controls invoke onChange when their displayed value is updated.
+        // Native controls may emit onChange when their displayed value is restored.
+        this.resetting = true;
+        try {
+          restore();
+        } finally {
+          this.resetting = false;
+        }
         this.applySettingsUpdate({ $unset: [key] });
       });
     });
     const refresh = () => {
       const inherited = this.settings[key] === undefined;
       source.setText(t(inherited ? 'Inherits from all boards' : 'Set for this board'));
+      setting.settingEl.dataset.kanbanSource = inherited ? 'inherited' : 'board';
       control.hidden = inherited;
     };
     this.settingSourceUpdates.push(refresh);
     refresh();
   }
 
-  private constructAdvancedSettings(contentEl: HTMLElement, local: boolean) {
-    const { templateFiles, vaultFolders, templateWarning } = getListOptions(this.app);
+  private row(container: HTMLElement, key: keyof KanbanSettings) {
+    const setting = new Setting(container);
+    setting.settingEl.dataset.kanbanSetting = key;
+    return setting;
+  }
 
-    new Setting(contentEl)
+  private toggle(setting: Setting, key: keyof KanbanSettings, local: boolean, fallback = false) {
+    const [value, globalValue] = this.getSetting(key, local);
+    let input: ToggleComponent;
+    setting.addToggle((toggle) => {
+      input = toggle;
+      toggle.setValue(Boolean(value ?? globalValue ?? fallback));
+      toggle.onChange((next) => this.applySettingsUpdate({ [key]: { $set: next } }));
+    });
+    if (local) {
+      this.addInheritance(setting, key, () =>
+        input.setValue(Boolean(this.plugin.settings[key] ?? fallback))
+      );
+    } else {
+      addW2ResetButton({ setting, manager: this, key, onReset: () => input.setValue(fallback) });
+    }
+  }
+
+  private constructCheckboxSetting(contentEl: HTMLElement, local: boolean) {
+    const key = 'show-checkboxes';
+    this.toggle(
+      this.row(contentEl, key)
+        .setName(t('Display card checkbox'))
+        .setDesc(t('When toggled, a checkbox will be displayed with each card')),
+      key,
+      local
+    );
+  }
+
+  // Preact owns the editor subtree. Keep the scope controls outside it, and
+  // remount just this editor when the user explicitly reverts its value.
+  private listEditor<K extends 'tag-sort' | 'tag-colors' | 'date-colors' | 'metadata-keys'>(
+    parent: HTMLElement,
+    key: K,
+    title: string,
+    local: boolean,
+    cleanup: (el: HTMLElement) => void,
+    render: (el: HTMLElement, value: KanbanSettings[K]) => void
+  ) {
+    const wrapper = parent.createDiv({ cls: c('settings-list') });
+    wrapper.dataset.kanbanSetting = key;
+    wrapper.dataset.searchLabel = title;
+    const editor = new Setting(wrapper).settingEl;
+    const inherited = () => (key === 'metadata-keys' ? undefined : this.plugin.settings[key]);
+    render(editor, this.settings[key] ?? (local ? inherited() : undefined));
+    this.cleanupFns.push(() => cleanup(editor));
+    if (local) {
+      const footer = new Setting(wrapper);
+      footer.settingEl.addClass(c('settings-list-source'));
+      this.addInheritance(footer, key, () => {
+        cleanup(editor);
+        render(editor, inherited());
+      });
+    }
+  }
+
+  private constructAdvancedSettings(
+    contentEl: HTMLElement,
+    local: boolean,
+    group: SettingsGroup,
+    onShow: Map<HTMLElement, () => void>
+  ) {
+    const lists = group('board', t('Board columns'));
+    const cards = group('cards', t('Editing cards'));
+    const archive = group('archive', t('Archive limits'));
+    const notes = group('templates', t('Notes from cards'));
+    const tags = group('cards', t('Tags'));
+    const dates = group('dates', t('Date & Time'));
+    const inline = group('cards', t('Inline Metadata'));
+    const metadata = group('cards', t('Linked Page Metadata'));
+    const buttons = group('board', t('Board Header Buttons'));
+
+    const inherit = (setting: Setting, key: keyof KanbanSettings, restore: () => void) => {
+      if (local) this.addInheritance(setting, key, restore);
+    };
+
+    this.row(cards, 'new-line-trigger')
       .setName(t('New line trigger'))
       .setDesc(
         t(
           'Select whether Enter or Shift+Enter creates a new line. The opposite of what you choose will create and complete editing of cards and lists.'
         )
       )
-      .addDropdown((dropdown) => {
-        dropdown.addOption('shift-enter', t('Shift + Enter'));
-        dropdown.addOption('enter', t('Enter'));
+      .then((setting) => {
+        setting.addDropdown((dropdown) => {
+          dropdown.addOption('shift-enter', t('Shift + Enter'));
+          dropdown.addOption('enter', t('Enter'));
 
-        const [value, globalValue] = this.getSetting('new-line-trigger', local);
+          const [value, globalValue] = this.getSetting('new-line-trigger', local);
 
-        dropdown.setValue((value as string) || (globalValue as string) || 'shift-enter');
-        dropdown.onChange((value) => {
-          this.applySettingsUpdate({
-            'new-line-trigger': {
-              $set: value as 'enter' | 'shift-enter',
-            },
+          dropdown.setValue((value as string) || (globalValue as string) || 'shift-enter');
+          dropdown.onChange((value) => {
+            this.applySettingsUpdate({
+              'new-line-trigger': {
+                $set: value as 'enter' | 'shift-enter',
+              },
+            });
+          });
+          inherit(setting, 'new-line-trigger', () => {
+            dropdown.setValue(this.plugin.settings['new-line-trigger'] || 'shift-enter');
           });
         });
       });
 
-    new Setting(contentEl)
+    this.row(cards, 'new-card-insertion-method')
       .setName(t('Prepend / append new cards'))
       .setDesc(
         t('This setting controls whether new cards are added to the beginning or end of the list.')
       )
-      .addDropdown((dropdown) => {
-        dropdown.addOption('prepend', t('Prepend'));
-        dropdown.addOption('prepend-compact', t('Prepend (compact)'));
-        dropdown.addOption('append', t('Append'));
+      .then((setting) => {
+        setting.addDropdown((dropdown) => {
+          dropdown.addOption('prepend', t('Prepend'));
+          dropdown.addOption('prepend-compact', t('Prepend (compact)'));
+          dropdown.addOption('append', t('Append'));
 
-        const [value, globalValue] = this.getSetting('new-card-insertion-method', local);
+          const [value, globalValue] = this.getSetting('new-card-insertion-method', local);
 
-        dropdown.setValue((value as string) || (globalValue as string) || 'append');
-        dropdown.onChange((value) => {
-          this.applySettingsUpdate({
-            'new-card-insertion-method': {
-              $set: value as 'prepend' | 'append',
-            },
+          dropdown.setValue((value as string) || (globalValue as string) || 'append');
+          dropdown.onChange((value) => {
+            this.applySettingsUpdate({
+              'new-card-insertion-method': {
+                $set: value as 'prepend' | 'append',
+              },
+            });
+          });
+          inherit(setting, 'new-card-insertion-method', () => {
+            dropdown.setValue(this.plugin.settings['new-card-insertion-method'] || 'append');
           });
         });
       });
 
-    new Setting(contentEl)
-      .setName(t('Hide card counts in list titles'))
-      .setDesc(t('When toggled, card counts are hidden from the list title'))
-      .then((setting) => {
-        let toggleComponent: ToggleComponent;
+    this.toggle(
+      this.row(lists, 'hide-card-count')
+        .setName(t('Hide card counts in list titles'))
+        .setDesc(t('When toggled, card counts are hidden from the list title')),
+      'hide-card-count',
+      local
+    );
 
-        setting
-          .addToggle((toggle) => {
-            toggleComponent = toggle;
-
-            const [value, globalValue] = this.getSetting('hide-card-count', local);
-
-            if (value !== undefined) {
-              toggle.setValue(value as boolean);
-            } else if (globalValue !== undefined) {
-              toggle.setValue(globalValue as boolean);
-            }
-
-            toggle.onChange((newValue) => {
-              this.applySettingsUpdate({
-                'hide-card-count': {
-                  $set: newValue,
-                },
-              });
-            });
-          })
-          .addExtraButton((b) => {
-            b.setIcon('lucide-rotate-ccw')
-              .setTooltip(t('Reset to default'))
-              .onClick(() => {
-                const [, globalValue] = this.getSetting('hide-card-count', local);
-                toggleComponent.setValue(!!globalValue);
-
-                this.applySettingsUpdate({
-                  $unset: ['hide-card-count'],
-                });
-              });
-          });
-      });
-
-    new Setting(contentEl)
+    this.row(lists, 'lane-width')
       .setName(t('List width'))
       .setDesc(t('Enter a number to set the list width in pixels.'))
-      .addText((text) => {
-        const [value, globalValue] = this.getSetting('lane-width', local);
+      .then((setting) => {
+        setting.addText((text) => {
+          const [value, globalValue] = this.getSetting('lane-width', local);
 
-        text.inputEl.setAttr('type', 'number');
-        text.inputEl.placeholder = `${globalValue ? globalValue : '272'} (default)`;
-        text.inputEl.value = value ? value.toString() : '';
+          text.inputEl.setAttr('type', 'number');
+          text.inputEl.placeholder = String(globalValue || 272);
+          text.inputEl.value = value ? value.toString() : '';
 
-        text.onChange((val) => {
-          if (val && numberRegEx.test(val)) {
-            text.inputEl.removeClass('error');
+          text.onChange((val) => {
+            if (val && numberRegEx.test(val)) {
+              text.inputEl.removeClass('error');
+
+              this.applySettingsUpdate({
+                'lane-width': {
+                  $set: parseInt(val),
+                },
+              });
+
+              return;
+            }
+
+            if (val) {
+              text.inputEl.addClass('error');
+            }
 
             this.applySettingsUpdate({
-              'lane-width': {
-                $set: parseInt(val),
-              },
+              $unset: ['lane-width'],
             });
-
-            return;
-          }
-
-          if (val) {
-            text.inputEl.addClass('error');
-          }
-
-          this.applySettingsUpdate({
-            $unset: ['lane-width'],
+          });
+          inherit(setting, 'lane-width', () => {
+            text.inputEl.removeClass('error');
+            text.setValue('');
           });
         });
       });
 
-    new Setting(contentEl).setName(t('Expand lists to full width in list view')).then((setting) => {
-      let toggleComponent: ToggleComponent;
+    this.toggle(
+      this.row(lists, 'full-list-lane-width').setName(t('Expand lists to full width in list view')),
+      'full-list-lane-width',
+      local
+    );
 
-      setting
-        .addToggle((toggle) => {
-          toggleComponent = toggle;
-
-          const [value, globalValue] = this.getSetting('full-list-lane-width', local);
-
-          if (value !== undefined) {
-            toggle.setValue(value as boolean);
-          } else if (globalValue !== undefined) {
-            toggle.setValue(globalValue as boolean);
-          }
-
-          toggle.onChange((newValue) => {
-            this.applySettingsUpdate({
-              'full-list-lane-width': {
-                $set: newValue,
-              },
-            });
-          });
-        })
-        .addExtraButton((b) => {
-          b.setIcon('lucide-rotate-ccw')
-            .setTooltip(t('Reset to default'))
-            .onClick(() => {
-              const [, globalValue] = this.getSetting('full-list-lane-width', local);
-              toggleComponent.setValue(!!globalValue);
-
-              this.applySettingsUpdate({
-                $unset: ['full-list-lane-width'],
-              });
-            });
-        });
-    });
-
-    new Setting(contentEl)
+    this.row(archive, 'max-archive-size')
       .setName(t('Maximum number of archived cards'))
       .setDesc(
         t(
           "Archived cards can be viewed in markdown mode. This setting will begin removing old cards once the limit is reached. Setting this value to -1 will allow a board's archive to grow infinitely."
         )
       )
-      .addText((text) => {
+      .then((setting) => {
         const [value, globalValue] = this.getSetting('max-archive-size', local);
-
-        text.inputEl.setAttr('type', 'number');
-        // K08: nullish-проверка, чтобы явный 0 отображался, а не выглядел пустым.
-        text.inputEl.placeholder = `${globalValue !== undefined && globalValue !== null ? globalValue : -1} (default)`;
-        text.inputEl.value = value !== undefined && value !== null ? value.toString() : '';
-
-        text.onChange((val) => {
-          const trimmed = (val || '').trim();
-
-          if (!trimmed) {
-            text.inputEl.removeClass('error');
-            this.applySettingsUpdate({ $unset: ['max-archive-size'] });
-            return;
-          }
-
-          // K08: свой integer-парсер архива; дроби и отрицательные (кроме -1)
-          // отклоняются, чтобы опечатка не удаляла карточки.
-          const parsed = parseArchiveLimit(trimmed);
-
-          if (parsed !== undefined) {
-            text.inputEl.removeClass('error');
-            this.applySettingsUpdate({
-              'max-archive-size': {
-                $set: parsed,
-              },
-            });
-
-            return;
-          }
-
-          text.inputEl.addClass('error');
-          this.applySettingsUpdate({ $unset: ['max-archive-size'] });
+        const error = setting.descEl.createDiv({
+          cls: c('settings-error'),
+          attr: { role: 'status' },
+        });
+        setting.addText((text) => {
+          // A number input converts partially typed '-' to an empty string.
+          // Keep raw text so invalid input never removes an existing limit.
+          text.setValue(String(value ?? '')).setPlaceholder(String(globalValue ?? -1));
+          const invalid = (bad: boolean) => {
+            text.inputEl.toggleClass('error', bad);
+            text.inputEl.setAttribute('aria-invalid', String(bad));
+            error.setText(
+              bad
+                ? t('Enter a whole number from −1 upwards. The previous limit still applies.')
+                : ''
+            );
+          };
+          text.onChange((raw) => {
+            const trimmed = raw.trim();
+            const parsed = parseArchiveLimit(trimmed);
+            invalid(Boolean(trimmed) && parsed === undefined);
+            if (!trimmed) this.applySettingsUpdate({ $unset: ['max-archive-size'] });
+            else if (parsed !== undefined)
+              this.applySettingsUpdate({ 'max-archive-size': { $set: parsed } });
+          });
+          inherit(setting, 'max-archive-size', () => {
+            text.setValue('');
+            invalid(false);
+          });
         });
       });
 
-    new Setting(contentEl)
+    // Do not enumerate folders or templates until their fields are actually shown.
+    let listsForNotes: ReturnType<typeof getListOptions> | undefined;
+    const choices = () => (listsForNotes ??= getListOptions(this.app));
+
+    this.row(notes, 'new-note-template')
       .setName(t('Note template'))
       .setDesc(t('This template will be used when creating new notes from Kanban cards.'))
-      .then(
-        createSearchSelect({
-          choices: templateFiles,
-          key: 'new-note-template',
-          warningText: templateWarning,
-          local,
-          placeHolderStr: t('No template'),
-          manager: this,
-        })
-      );
+      .then((setting) => {
+        let reset: () => void;
+        onShow.set(setting.settingEl, () => {
+          const { templateFiles, templateWarning } = choices();
+          reset = createSearchSelect({
+            choices: templateFiles,
+            key: 'new-note-template',
+            warningText: templateWarning,
+            local,
+            placeHolderStr: t('No template'),
+            manager: this,
+          })(setting);
+        });
+        inherit(setting, 'new-note-template', () => reset?.());
+      });
 
-    new Setting(contentEl)
+    this.row(notes, 'new-note-folder')
       .setName(t('Note folder'))
       .setDesc(
         t(
           'Notes created from Kanban cards will be placed in this folder. If blank, they will be placed in the default location for this vault.'
         )
       )
-      .then(
-        createSearchSelect({
-          choices: vaultFolders,
-          key: 'new-note-folder',
-          local,
-          placeHolderStr: t('Default folder'),
-          manager: this,
-        })
-      );
-
-    contentEl.createEl('h4', { text: t('Tags') });
-
-    new Setting(contentEl)
-      .setName(t('Move tags to card footer'))
-      .setDesc(
-        t("When toggled, tags will be displayed in the card's footer instead of the card's body.")
-      )
       .then((setting) => {
-        let toggleComponent: ToggleComponent;
-
-        setting
-          .addToggle((toggle) => {
-            toggleComponent = toggle;
-
-            const [value, globalValue] = this.getSetting('move-tags', local);
-
-            if (value !== undefined) {
-              toggle.setValue(value as boolean);
-            } else if (globalValue !== undefined) {
-              toggle.setValue(globalValue as boolean);
-            }
-
-            toggle.onChange((newValue) => {
-              this.applySettingsUpdate({
-                'move-tags': {
-                  $set: newValue,
-                },
-              });
-            });
-          })
-          .addExtraButton((b) => {
-            b.setIcon('lucide-rotate-ccw')
-              .setTooltip(t('Reset to default'))
-              .onClick(() => {
-                const [, globalValue] = this.getSetting('move-tags', local);
-                toggleComponent.setValue(!!globalValue);
-
-                this.applySettingsUpdate({
-                  $unset: ['move-tags'],
-                });
-              });
-          });
+        let reset: () => void;
+        onShow.set(setting.settingEl, () => {
+          const { vaultFolders } = choices();
+          reset = createSearchSelect({
+            choices: vaultFolders,
+            key: 'new-note-folder',
+            local,
+            placeHolderStr: t('Default folder'),
+            manager: this,
+          })(setting);
+        });
+        inherit(setting, 'new-note-folder', () => reset?.());
       });
 
-    new Setting(contentEl)
+    this.toggle(
+      this.row(tags, 'move-tags')
+        .setName(t('Move tags to card footer'))
+        .setDesc(
+          t("When toggled, tags will be displayed in the card's footer instead of the card's body.")
+        ),
+      'move-tags',
+      local
+    );
+
+    this.row(tags, 'tag-action')
       .setName(t('Tag click action'))
       .setDesc(
         t(
           'This setting controls whether clicking the tags displayed below the card title opens the Obsidian search or the Kanban board search.'
         )
       )
-      .addDropdown((dropdown) => {
-        dropdown.addOption('kanban', t('Search Kanban Board'));
-        dropdown.addOption('obsidian', t('Search Obsidian Vault'));
+      .then((setting) => {
+        setting.addDropdown((dropdown) => {
+          dropdown.addOption('kanban', t('Search Kanban Board'));
+          dropdown.addOption('obsidian', t('Search Obsidian Vault'));
 
-        const [value, globalValue] = this.getSetting('tag-action', local);
+          const [value, globalValue] = this.getSetting('tag-action', local);
 
-        dropdown.setValue((value as string) || (globalValue as string) || 'obsidian');
-        dropdown.onChange((value) => {
-          this.applySettingsUpdate({
-            'tag-action': {
-              $set: value as 'kanban' | 'obsidian',
-            },
+          dropdown.setValue((value as string) || (globalValue as string) || 'obsidian');
+          dropdown.onChange((value) => {
+            this.applySettingsUpdate({
+              'tag-action': {
+                $set: value as 'kanban' | 'obsidian',
+              },
+            });
+          });
+          inherit(setting, 'tag-action', () => {
+            dropdown.setValue(this.plugin.settings['tag-action'] || 'obsidian');
           });
         });
       });
 
-    new Setting(contentEl).then((setting) => {
-      const [value, globalValue] = this.getSetting('tag-sort', local);
+    this.listEditor(
+      tags,
+      'tag-sort',
+      t('Tag sort order'),
+      local,
+      cleanUpTagSortSettings,
+      (el, value) => {
+        const keys: TagSortSetting[] = ((value || []) as TagSort[]).map((k) => {
+          return {
+            ...TagSortSettingTemplate,
+            id: generateInstanceId(),
+            data: k,
+          };
+        });
 
-      const keys: TagSortSetting[] = ((value || globalValue || []) as TagSort[]).map((k) => {
-        return {
-          ...TagSortSettingTemplate,
-          id: generateInstanceId(),
-          data: k,
-        };
-      });
+        renderTagSortSettings(el, contentEl, keys, (keys: TagSortSetting[]) =>
+          this.applySettingsUpdate({
+            'tag-sort': {
+              $set: keys.map((k) => k.data),
+            },
+          })
+        );
+      }
+    );
 
-      renderTagSortSettings(setting.settingEl, contentEl, keys, (keys: TagSortSetting[]) =>
-        this.applySettingsUpdate({
-          'tag-sort': {
-            $set: keys.map((k) => k.data),
-          },
-        })
-      );
-
-      this.cleanupFns.push(() => {
-        if (setting.settingEl) {
-          cleanUpTagSortSettings(setting.settingEl);
-        }
-      });
-    });
-
-    new Setting(contentEl).then((setting) => {
-      const [value] = this.getSetting('tag-colors', local);
-
+    this.listEditor(tags, 'tag-colors', t('Tag colors'), local, cleanUpTagSettings, (el, value) => {
       const keys: TagColorSetting[] = ((value || []) as TagColor[]).map((k) => {
         return {
           ...TagColorSettingTemplate,
@@ -734,125 +738,114 @@ export class SettingsManager {
         };
       });
 
-      renderTagSettings(setting.settingEl, keys, (keys: TagColorSetting[]) =>
+      renderTagSettings(el, keys, (keys: TagColorSetting[]) =>
         this.applySettingsUpdate({
           'tag-colors': {
             $set: keys.map((k) => k.data),
           },
         })
       );
-
-      this.cleanupFns.push(() => {
-        if (setting.settingEl) {
-          cleanUpTagSettings(setting.settingEl);
-        }
-      });
     });
 
-    contentEl.createEl('h4', { text: t('Date & Time') });
+    this.toggle(
+      this.row(dates, 'move-dates')
+        .setName(t('Move dates to card footer'))
+        .setDesc(
+          t(
+            "When toggled, dates will be displayed in the card's footer instead of the card's body."
+          )
+        ),
+      'move-dates',
+      local
+    );
 
-    new Setting(contentEl)
-      .setName(t('Move dates to card footer'))
-      .setDesc(
-        t("When toggled, dates will be displayed in the card's footer instead of the card's body.")
-      )
-      .then((setting) => {
-        let toggleComponent: ToggleComponent;
-
-        setting
-          .addToggle((toggle) => {
-            toggleComponent = toggle;
-
-            const [value, globalValue] = this.getSetting('move-dates', local);
-
-            if (value !== undefined) {
-              toggle.setValue(value as boolean);
-            } else if (globalValue !== undefined) {
-              toggle.setValue(globalValue as boolean);
-            }
-
-            toggle.onChange((newValue) => {
-              this.applySettingsUpdate({
-                'move-dates': {
-                  $set: newValue,
-                },
-              });
-            });
-          })
-          .addExtraButton((b) => {
-            b.setIcon('lucide-rotate-ccw')
-              .setTooltip(t('Reset to default'))
-              .onClick(() => {
-                const [, globalValue] = this.getSetting('move-dates', local);
-                toggleComponent.setValue((globalValue as boolean) ?? true);
-
-                this.applySettingsUpdate({
-                  $unset: ['move-dates'],
-                });
-              });
-          });
-      });
-
-    new Setting(contentEl)
+    this.row(dates, 'date-trigger')
       .setName(t('Date trigger'))
       .setDesc(t('When this is typed, it will trigger the date selector'))
-      .addText((text) => {
-        const [value, globalValue] = this.getSetting('date-trigger', local);
+      .then((setting) => {
+        setting.addText((text) => {
+          const [value, globalValue] = this.getSetting('date-trigger', local);
 
-        if (value || globalValue) {
-          text.setValue((value || globalValue) as string);
-        }
-
-        text.setPlaceholder((globalValue as string) || defaultDateTrigger);
-
-        text.onChange((newValue) => {
-          if (newValue) {
-            this.applySettingsUpdate({
-              'date-trigger': {
-                $set: newValue,
-              },
-            });
-          } else {
-            this.applySettingsUpdate({
-              $unset: ['date-trigger'],
-            });
+          if (value || globalValue) {
+            text.setValue((value || globalValue) as string);
           }
+
+          text.setPlaceholder((globalValue as string) || defaultDateTrigger);
+
+          text.onChange((newValue) => {
+            if (newValue) {
+              this.applySettingsUpdate({
+                'date-trigger': {
+                  $set: newValue,
+                },
+              });
+            } else {
+              this.applySettingsUpdate({
+                $unset: ['date-trigger'],
+              });
+            }
+          });
+          inherit(setting, 'date-trigger', () => {
+            text.setValue(this.plugin.settings['date-trigger'] || '');
+          });
         });
       });
 
-    new Setting(contentEl)
+    this.row(dates, 'time-trigger')
       .setName(t('Time trigger'))
       .setDesc(t('When this is typed, it will trigger the time selector'))
-      .addText((text) => {
-        const [value, globalValue] = this.getSetting('time-trigger', local);
+      .then((setting) => {
+        setting.addText((text) => {
+          const [value, globalValue] = this.getSetting('time-trigger', local);
 
-        if (value || globalValue) {
-          text.setValue((value || globalValue) as string);
-        }
-
-        text.setPlaceholder((globalValue as string) || defaultTimeTrigger);
-
-        text.onChange((newValue) => {
-          if (newValue) {
-            this.applySettingsUpdate({
-              'time-trigger': {
-                $set: newValue,
-              },
-            });
-          } else {
-            this.applySettingsUpdate({
-              $unset: ['time-trigger'],
-            });
+          if (value || globalValue) {
+            text.setValue((value || globalValue) as string);
           }
+
+          text.setPlaceholder((globalValue as string) || defaultTimeTrigger);
+
+          text.onChange((newValue) => {
+            if (newValue) {
+              this.applySettingsUpdate({
+                'time-trigger': {
+                  $set: newValue,
+                },
+              });
+            } else {
+              this.applySettingsUpdate({
+                $unset: ['time-trigger'],
+              });
+            }
+          });
+          inherit(setting, 'time-trigger', () => {
+            text.setValue(this.plugin.settings['time-trigger'] || '');
+          });
         });
       });
 
-    new Setting(contentEl).setName(t('Date format')).then((setting) => {
+    const dateFormat =
+      this.settings['date-format'] ||
+      (local && this.plugin.settings['date-format']) ||
+      getDefaultDateFormat(this.app);
+    const timeFormat =
+      this.settings['time-format'] ||
+      (local && this.plugin.settings['time-format']) ||
+      getDefaultTimeFormat(this.app);
+    const format = (
+      parent: HTMLElement,
+      key: 'date-format' | 'time-format' | 'date-display-format' | 'archive-date-format',
+      name: string,
+      defaultFormat: string,
+      description?: string
+    ) => {
+      const setting = this.row(parent, key).setName(name);
       setting.addMomentFormat((mf) => {
         setting.descEl.appendChild(
           createFragment((frag) => {
-            frag.appendText(t('This format will be used when saving dates in markdown.'));
-            frag.createEl('br');
+            if (description) {
+              frag.appendText(description);
+              frag.createEl('br');
+            }
             frag.appendText(t('For more syntax, refer to') + ' ');
             frag.createEl(
               'a',
@@ -867,460 +860,193 @@ export class SettingsManager {
             frag.createEl('br');
             frag.appendText(t('Your current syntax looks like this') + ': ');
             mf.setSampleEl(frag.createEl('b', { cls: 'u-pop' }));
-            frag.createEl('br');
           })
         );
-
-        const [value, globalValue] = this.getSetting('date-format', local);
-        const defaultFormat = getDefaultDateFormat(this.app);
-
+        const [value, globalValue] = this.getSetting(key, local);
         mf.setPlaceholder(defaultFormat);
         mf.setDefaultFormat(defaultFormat);
-
-        if (value || globalValue) {
-          mf.setValue((value || globalValue) as string);
-        }
-
-        mf.onChange((newValue) => {
-          if (newValue) {
-            this.applySettingsUpdate({
-              'date-format': {
-                $set: newValue,
-              },
-            });
-          } else {
-            this.applySettingsUpdate({
-              $unset: ['date-format'],
-            });
-          }
-        });
-      });
-    });
-
-    new Setting(contentEl).setName(t('Time format')).then((setting) => {
-      setting.addMomentFormat((mf) => {
-        setting.descEl.appendChild(
-          createFragment((frag) => {
-            frag.appendText(t('For more syntax, refer to') + ' ');
-            frag.createEl(
-              'a',
-              {
-                text: t('format reference'),
-                href: 'https://momentjs.com/docs/#/displaying/format/',
-              },
-              (a) => {
-                a.setAttr('target', '_blank');
-              }
-            );
-            frag.createEl('br');
-            frag.appendText(t('Your current syntax looks like this') + ': ');
-            mf.setSampleEl(frag.createEl('b', { cls: 'u-pop' }));
-            frag.createEl('br');
-          })
+        if (value || globalValue) mf.setValue((value || globalValue) as string);
+        mf.onChange((next) =>
+          this.applySettingsUpdate(next ? { [key]: { $set: next } } : { $unset: [key] })
         );
-
-        const [value, globalValue] = this.getSetting('time-format', local);
-        const defaultFormat = getDefaultTimeFormat(this.app);
-
-        mf.setPlaceholder(defaultFormat);
-        mf.setDefaultFormat(defaultFormat);
-
-        if (value || globalValue) {
-          mf.setValue((value || globalValue) as string);
-        }
-
-        mf.onChange((newValue) => {
-          if (newValue) {
-            this.applySettingsUpdate({
-              'time-format': {
-                $set: newValue,
-              },
-            });
-          } else {
-            this.applySettingsUpdate({
-              $unset: ['time-format'],
-            });
-          }
-        });
+        inherit(setting, key, () => mf.setValue(this.plugin.settings[key] || ''));
       });
-    });
+    };
+    format(
+      dates,
+      'date-format',
+      t('Date format'),
+      getDefaultDateFormat(this.app),
+      t('This format will be used when saving dates in markdown.')
+    );
+    format(dates, 'time-format', t('Time format'), getDefaultTimeFormat(this.app));
+    format(
+      dates,
+      'date-display-format',
+      t('Date display format'),
+      dateFormat,
+      t('This format will be used when displaying dates in Kanban cards.')
+    );
 
-    new Setting(contentEl).setName(t('Date display format')).then((setting) => {
-      setting.addMomentFormat((mf) => {
-        setting.descEl.appendChild(
-          createFragment((frag) => {
-            frag.appendText(t('This format will be used when displaying dates in Kanban cards.'));
-            frag.createEl('br');
-            frag.appendText(t('For more syntax, refer to') + ' ');
-            frag.createEl(
-              'a',
-              {
-                text: t('format reference'),
-                href: 'https://momentjs.com/docs/#/displaying/format/',
+    this.toggle(
+      this.row(dates, 'show-relative-date')
+        .setName(t('Show relative date'))
+        .setDesc(
+          t(
+            "When toggled, cards will display the distance between today and the card's date. eg. 'In 3 days', 'A month ago'. Relative dates will not be shown for dates from the Tasks and Dataview plugins."
+          )
+        ),
+      'show-relative-date',
+      local
+    );
+
+    this.toggle(
+      this.row(dates, 'link-date-to-daily-note')
+        .setName(t('Link dates to daily notes'))
+        .setDesc(t('When toggled, dates will link to daily notes. Eg. [[2021-04-26]]')),
+      'link-date-to-daily-note',
+      local
+    );
+
+    this.listEditor(
+      dates,
+      'date-colors',
+      t('Display date colors'),
+      local,
+      cleanUpDateSettings,
+      (el, value) => {
+        const keys: DateColorSetting[] = ((value || []) as DateColor[]).map((k) => {
+          return {
+            ...DateColorSettingTemplate,
+            id: generateInstanceId(),
+            data: k,
+          };
+        });
+
+        renderDateSettings(
+          el,
+          keys,
+          (keys: DateColorSetting[]) =>
+            this.applySettingsUpdate({
+              'date-colors': {
+                $set: keys.map((k) => k.data),
               },
-              (a) => {
-                a.setAttr('target', '_blank');
-              }
-            );
-            frag.createEl('br');
-            frag.appendText(t('Your current syntax looks like this') + ': ');
-            mf.setSampleEl(frag.createEl('b', { cls: 'u-pop' }));
-            frag.createEl('br');
-          })
+            }),
+          () => {
+            const [value, globalValue] = this.getSetting('date-display-format', local);
+            const defaultFormat = getDefaultDateFormat(this.app);
+            return value || globalValue || defaultFormat;
+          },
+          () => {
+            const [value, globalValue] = this.getSetting('time-format', local);
+            const defaultFormat = getDefaultTimeFormat(this.app);
+            return value || globalValue || defaultFormat;
+          }
         );
+      }
+    );
 
-        const [value, globalValue] = this.getSetting('date-display-format', local);
-        const defaultFormat = getDefaultDateFormat(this.app);
+    const stamps = group('archive', t('Archive dates'));
 
-        mf.setPlaceholder(defaultFormat);
-        mf.setDefaultFormat(defaultFormat);
+    this.toggle(
+      this.row(stamps, 'archive-with-date')
+        .setName(t('Add date and time to archived cards'))
+        .setDesc(
+          t(
+            'When toggled, the current date and time will be added to the card title when it is archived. Eg. - [ ] 2021-05-14 10:00am My card title'
+          )
+        ),
+      'archive-with-date',
+      local
+    );
 
-        if (value || globalValue) {
-          mf.setValue((value || globalValue) as string);
-        }
+    this.toggle(
+      this.row(stamps, 'append-archive-date')
+        .setName(t('Add archive date/time after card title'))
+        .setDesc(
+          t(
+            'When toggled, the archived date/time will be added after the card title, e.g.- [ ] My card title 2021-05-14 10:00am. By default, it is inserted before the title.'
+          )
+        ),
+      'append-archive-date',
+      local
+    );
 
-        mf.onChange((newValue) => {
-          if (newValue) {
-            this.applySettingsUpdate({
-              'date-display-format': {
-                $set: newValue,
-              },
-            });
-          } else {
-            this.applySettingsUpdate({
-              $unset: ['date-display-format'],
-            });
-          }
-        });
-      });
-    });
-
-    new Setting(contentEl)
-      .setName(t('Show relative date'))
-      .setDesc(
-        t(
-          "When toggled, cards will display the distance between today and the card's date. eg. 'In 3 days', 'A month ago'. Relative dates will not be shown for dates from the Tasks and Dataview plugins."
-        )
-      )
-      .then((setting) => {
-        let toggleComponent: ToggleComponent;
-
-        setting
-          .addToggle((toggle) => {
-            toggleComponent = toggle;
-
-            const [value, globalValue] = this.getSetting('show-relative-date', local);
-
-            if (value !== undefined) {
-              toggle.setValue(value as boolean);
-            } else if (globalValue !== undefined) {
-              toggle.setValue(globalValue as boolean);
-            }
-
-            toggle.onChange((newValue) => {
-              this.applySettingsUpdate({
-                'show-relative-date': {
-                  $set: newValue,
-                },
-              });
-            });
-          })
-          .addExtraButton((b) => {
-            b.setIcon('lucide-rotate-ccw')
-              .setTooltip(t('Reset to default'))
-              .onClick(() => {
-                const [, globalValue] = this.getSetting('show-relative-date', local);
-                toggleComponent.setValue(!!globalValue);
-
-                this.applySettingsUpdate({
-                  $unset: ['show-relative-date'],
-                });
-              });
-          });
-      });
-
-    new Setting(contentEl)
-      .setName(t('Link dates to daily notes'))
-      .setDesc(t('When toggled, dates will link to daily notes. Eg. [[2021-04-26]]'))
-      .then((setting) => {
-        let toggleComponent: ToggleComponent;
-
-        setting
-          .addToggle((toggle) => {
-            toggleComponent = toggle;
-
-            const [value, globalValue] = this.getSetting('link-date-to-daily-note', local);
-
-            if (value !== undefined) {
-              toggle.setValue(value as boolean);
-            } else if (globalValue !== undefined) {
-              toggle.setValue(globalValue as boolean);
-            }
-
-            toggle.onChange((newValue) => {
-              this.applySettingsUpdate({
-                'link-date-to-daily-note': {
-                  $set: newValue,
-                },
-              });
-            });
-          })
-          .addExtraButton((b) => {
-            b.setIcon('lucide-rotate-ccw')
-              .setTooltip(t('Reset to default'))
-              .onClick(() => {
-                const [, globalValue] = this.getSetting('link-date-to-daily-note', local);
-                toggleComponent.setValue(!!globalValue);
-
-                this.applySettingsUpdate({
-                  $unset: ['link-date-to-daily-note'],
-                });
-              });
-          });
-      });
-
-    new Setting(contentEl).then((setting) => {
-      const [value] = this.getSetting('date-colors', local);
-
-      const keys: DateColorSetting[] = ((value || []) as DateColor[]).map((k) => {
-        return {
-          ...DateColorSettingTemplate,
-          id: generateInstanceId(),
-          data: k,
-        };
-      });
-
-      renderDateSettings(
-        setting.settingEl,
-        keys,
-        (keys: DateColorSetting[]) =>
-          this.applySettingsUpdate({
-            'date-colors': {
-              $set: keys.map((k) => k.data),
-            },
-          }),
-        () => {
-          const [value, globalValue] = this.getSetting('date-display-format', local);
-          const defaultFormat = getDefaultDateFormat(this.app);
-          return value || globalValue || defaultFormat;
-        },
-        () => {
-          const [value, globalValue] = this.getSetting('time-format', local);
-          const defaultFormat = getDefaultTimeFormat(this.app);
-          return value || globalValue || defaultFormat;
-        }
-      );
-
-      this.cleanupFns.push(() => {
-        if (setting.settingEl) {
-          cleanUpDateSettings(setting.settingEl);
-        }
-      });
-    });
-
-    new Setting(contentEl)
-      .setName(t('Add date and time to archived cards'))
-      .setDesc(
-        t(
-          'When toggled, the current date and time will be added to the card title when it is archived. Eg. - [ ] 2021-05-14 10:00am My card title'
-        )
-      )
-      .then((setting) => {
-        let toggleComponent: ToggleComponent;
-
-        setting
-          .addToggle((toggle) => {
-            toggleComponent = toggle;
-
-            const [value, globalValue] = this.getSetting('archive-with-date', local);
-
-            if (value !== undefined) {
-              toggle.setValue(value as boolean);
-            } else if (globalValue !== undefined) {
-              toggle.setValue(globalValue as boolean);
-            }
-
-            toggle.onChange((newValue) => {
-              this.applySettingsUpdate({
-                'archive-with-date': {
-                  $set: newValue,
-                },
-              });
-            });
-          })
-          .addExtraButton((b) => {
-            b.setIcon('lucide-rotate-ccw')
-              .setTooltip(t('Reset to default'))
-              .onClick(() => {
-                const [, globalValue] = this.getSetting('archive-with-date', local);
-                toggleComponent.setValue(!!globalValue);
-
-                this.applySettingsUpdate({
-                  $unset: ['archive-with-date'],
-                });
-              });
-          });
-      });
-
-    new Setting(contentEl)
-      .setName(t('Add archive date/time after card title'))
-      .setDesc(
-        t(
-          'When toggled, the archived date/time will be added after the card title, e.g.- [ ] My card title 2021-05-14 10:00am. By default, it is inserted before the title.'
-        )
-      )
-      .then((setting) => {
-        let toggleComponent: ToggleComponent;
-
-        setting
-          .addToggle((toggle) => {
-            toggleComponent = toggle;
-
-            const [value, globalValue] = this.getSetting('append-archive-date', local);
-
-            if (value !== undefined) {
-              toggle.setValue(value as boolean);
-            } else if (globalValue !== undefined) {
-              toggle.setValue(globalValue as boolean);
-            }
-
-            toggle.onChange((newValue) => {
-              this.applySettingsUpdate({
-                'append-archive-date': {
-                  $set: newValue,
-                },
-              });
-            });
-          })
-          .addExtraButton((b) => {
-            b.setIcon('lucide-rotate-ccw')
-              .setTooltip(t('Reset to default'))
-              .onClick(() => {
-                const [, globalValue] = this.getSetting('append-archive-date', local);
-                toggleComponent.setValue(!!globalValue);
-
-                this.applySettingsUpdate({
-                  $unset: ['append-archive-date'],
-                });
-              });
-          });
-      });
-
-    new Setting(contentEl)
+    this.row(stamps, 'archive-date-separator')
       .setName(t('Archive date/time separator'))
       .setDesc(t('This will be used to separate the archived date/time from the title'))
-      .addText((text) => {
-        const [value, globalValue] = this.getSetting('archive-date-separator', local);
+      .then((setting) => {
+        setting.addText((text) => {
+          const [value, globalValue] = this.getSetting('archive-date-separator', local);
 
-        text.inputEl.placeholder = globalValue ? `${globalValue} (default)` : '';
-        text.inputEl.value = value ? (value as string) : '';
+          text.inputEl.placeholder = String(globalValue ?? '');
+          text.inputEl.value = value ? (value as string) : '';
 
-        text.onChange((val) => {
-          if (val) {
+          text.onChange((val) => {
+            if (val) {
+              this.applySettingsUpdate({
+                'archive-date-separator': {
+                  $set: val,
+                },
+              });
+
+              return;
+            }
+
             this.applySettingsUpdate({
-              'archive-date-separator': {
-                $set: val,
-              },
+              $unset: ['archive-date-separator'],
             });
-
-            return;
-          }
-
-          this.applySettingsUpdate({
-            $unset: ['archive-date-separator'],
+          });
+          inherit(setting, 'archive-date-separator', () => {
+            text.setValue('');
           });
         });
       });
 
-    new Setting(contentEl).setName(t('Archive date/time format')).then((setting) => {
-      setting.addMomentFormat((mf) => {
-        setting.descEl.appendChild(
-          createFragment((frag) => {
-            frag.appendText(t('For more syntax, refer to') + ' ');
-            frag.createEl(
-              'a',
-              {
-                text: t('format reference'),
-                href: 'https://momentjs.com/docs/#/displaying/format/',
-              },
-              (a) => {
-                a.setAttr('target', '_blank');
-              }
-            );
-            frag.createEl('br');
-            frag.appendText(t('Your current syntax looks like this') + ': ');
-            mf.setSampleEl(frag.createEl('b', { cls: 'u-pop' }));
-            frag.createEl('br');
-          })
-        );
+    format(
+      stamps,
+      'archive-date-format',
+      t('Archive date/time format'),
+      `${dateFormat} ${timeFormat}`
+    );
 
-        const [value, globalValue] = this.getSetting('archive-date-format', local);
-
-        const [dateFmt, globalDateFmt] = this.getSetting('date-format', local);
-        const defaultDateFmt = dateFmt || globalDateFmt || getDefaultDateFormat(this.app);
-        const [timeFmt, globalTimeFmt] = this.getSetting('time-format', local);
-        const defaultTimeFmt = timeFmt || globalTimeFmt || getDefaultTimeFormat(this.app);
-
-        const defaultFormat = `${defaultDateFmt} ${defaultTimeFmt}`;
-
-        mf.setPlaceholder(defaultFormat);
-        mf.setDefaultFormat(defaultFormat);
-
-        if (value || globalValue) {
-          mf.setValue((value || globalValue) as string);
-        }
-
-        mf.onChange((newValue) => {
-          if (newValue) {
-            this.applySettingsUpdate({
-              'archive-date-format': {
-                $set: newValue,
-              },
-            });
-          } else {
-            this.applySettingsUpdate({
-              $unset: ['archive-date-format'],
-            });
-          }
-        });
-      });
-    });
-
-    new Setting(contentEl)
+    this.row(dates, 'date-picker-week-start')
       .setName(t('Calendar: first day of week'))
       .setDesc(t('Override which day is used as the start of the week'))
-      .addDropdown((dropdown) => {
-        dropdown.addOption('', t('default'));
-        dropdown.addOption('0', t('Sunday'));
-        dropdown.addOption('1', t('Monday'));
-        dropdown.addOption('2', t('Tuesday'));
-        dropdown.addOption('3', t('Wednesday'));
-        dropdown.addOption('4', t('Thursday'));
-        dropdown.addOption('5', t('Friday'));
-        dropdown.addOption('6', t('Saturday'));
+      .then((setting) => {
+        setting.addDropdown((dropdown) => {
+          dropdown.addOption('', t('default'));
+          dropdown.addOption('0', t('Sunday'));
+          dropdown.addOption('1', t('Monday'));
+          dropdown.addOption('2', t('Tuesday'));
+          dropdown.addOption('3', t('Wednesday'));
+          dropdown.addOption('4', t('Thursday'));
+          dropdown.addOption('5', t('Friday'));
+          dropdown.addOption('6', t('Saturday'));
 
-        const [value, globalValue] = this.getSetting('date-picker-week-start', local);
+          const [value, globalValue] = this.getSetting('date-picker-week-start', local);
 
-        dropdown.setValue(value?.toString() || globalValue?.toString() || '');
-        dropdown.onChange((value) => {
-          if (value) {
-            this.applySettingsUpdate({
-              'date-picker-week-start': {
-                $set: Number(value),
-              },
-            });
-          } else {
-            this.applySettingsUpdate({
-              $unset: ['date-picker-week-start'],
-            });
-          }
+          dropdown.setValue(value?.toString() || globalValue?.toString() || '');
+          dropdown.onChange((value) => {
+            if (value) {
+              this.applySettingsUpdate({
+                'date-picker-week-start': {
+                  $set: Number(value),
+                },
+              });
+            } else {
+              this.applySettingsUpdate({
+                $unset: ['date-picker-week-start'],
+              });
+            }
+          });
+          inherit(setting, 'date-picker-week-start', () => {
+            dropdown.setValue(this.plugin.settings['date-picker-week-start']?.toString() || '');
+          });
         });
       });
 
-    contentEl.createEl('br');
-    contentEl.createEl('h4', { text: t('Inline Metadata') });
-
-    new Setting(contentEl)
+    this.row(inline, 'inline-metadata-position')
       .setName(t('Inline metadata position'))
       .setDesc(
         t('Controls where the inline metadata (from the Dataview plugin) will be displayed.')
@@ -1353,534 +1079,165 @@ export class SettingsManager {
               });
             }
           });
-        }).addExtraButton((b) => {
-          b.setIcon('lucide-rotate-ccw')
-            .setTooltip(t('Reset to default'))
-            .onClick(() => {
-              const [, globalValue] = this.getSetting('inline-metadata-position', local);
-              input.setValue((globalValue as string) || defaultMetadataPosition);
-
-              this.applySettingsUpdate({
-                $unset: ['inline-metadata-position'],
-              });
-            });
         });
-      });
-
-    new Setting(contentEl)
-      .setName(t('Move task data to card footer'))
-      .setDesc(
-        t(
-          "When toggled, task data (from the Tasks plugin) will be displayed in the card's footer instead of the card's body."
-        )
-      )
-      .then((setting) => {
-        let toggleComponent: ToggleComponent;
-
-        setting
-          .addToggle((toggle) => {
-            toggleComponent = toggle;
-
-            const [value, globalValue] = this.getSetting('move-task-metadata', local);
-
-            if (value !== undefined) {
-              toggle.setValue(value as boolean);
-            } else if (globalValue !== undefined) {
-              toggle.setValue(globalValue as boolean);
-            }
-
-            toggle.onChange((newValue) => {
-              this.applySettingsUpdate({
-                'move-task-metadata': {
-                  $set: newValue,
-                },
-              });
-            });
-          })
-          .addExtraButton((b) => {
-            b.setIcon('lucide-rotate-ccw')
-              .setTooltip(t('Reset to default'))
-              .onClick(() => {
-                const [, globalValue] = this.getSetting('move-task-metadata', local);
-                toggleComponent.setValue((globalValue as boolean) ?? true);
-
-                this.applySettingsUpdate({
-                  $unset: ['move-task-metadata'],
-                });
-              });
+        if (local) {
+          this.addInheritance(s, 'inline-metadata-position', () =>
+            input.setValue(
+              this.plugin.settings['inline-metadata-position'] || defaultMetadataPosition
+            )
+          );
+        } else {
+          addW2ResetButton({
+            setting: s,
+            manager: this,
+            key: 'inline-metadata-position',
+            onReset: () => input.setValue(defaultMetadataPosition),
           });
+        }
       });
 
-    contentEl.createEl('br');
-    contentEl.createEl('h4', { text: t('Linked Page Metadata') });
-    contentEl.createEl('p', {
+    this.toggle(
+      this.row(inline, 'move-task-metadata')
+        .setName(t('Move task data to card footer'))
+        .setDesc(
+          t(
+            "When toggled, task data (from the Tasks plugin) will be displayed in the card's footer instead of the card's body."
+          )
+        ),
+      'move-task-metadata',
+      local
+    );
+
+    metadata.createEl('p', {
       cls: c('metadata-setting-desc'),
       text: t(
         'Display metadata for the first note linked within a card. Specify which metadata keys to display below. An optional label can be provided, and labels can be hidden altogether.'
       ),
     });
 
-    new Setting(contentEl).then((setting) => {
-      setting.settingEl.addClass(c('draggable-setting-container'));
-
-      const [value] = this.getSetting('metadata-keys', local);
-
-      const keys: MetadataSetting[] = ((value as DataKey[]) || ([] as DataKey[])).map((k) => {
-        return {
-          ...MetadataSettingTemplate,
-          id: generateInstanceId(),
-          data: k,
-          win: getParentWindow(contentEl),
-        };
+    if (local)
+      metadata.createEl('p', {
+        cls: 'setting-item-description',
+        text: t('Fields on this board are added to the shared fields.'),
       });
-
-      renderMetadataSettings(setting.settingEl, contentEl, keys, (keys: MetadataSetting[]) =>
-        this.applySettingsUpdate({
-          'metadata-keys': {
-            $set: keys.map((k) => k.data),
-          },
-        })
-      );
-
-      this.cleanupFns.push(() => {
-        if (setting.settingEl) {
-          cleanupMetadataSettings(setting.settingEl);
-        }
-      });
-    });
-
-    contentEl.createEl('h4', { text: t('Board Header Buttons') });
-
-    new Setting(contentEl).setName(t('Add a list')).then((setting) => {
-      let toggleComponent: ToggleComponent;
-
-      setting
-        .addToggle((toggle) => {
-          toggleComponent = toggle;
-
-          const [value, globalValue] = this.getSetting('show-add-list', local);
-
-          if (value !== undefined && value !== null) {
-            toggle.setValue(value as boolean);
-          } else if (globalValue !== undefined && globalValue !== null) {
-            toggle.setValue(globalValue as boolean);
-          } else {
-            // default
-            toggle.setValue(true);
-          }
-
-          toggle.onChange((newValue) => {
-            this.applySettingsUpdate({
-              'show-add-list': {
-                $set: newValue,
-              },
-            });
-          });
-        })
-        .addExtraButton((b) => {
-          b.setIcon('lucide-rotate-ccw')
-            .setTooltip(t('Reset to default'))
-            .onClick(() => {
-              const [, globalValue] = this.getSetting('show-add-list', local);
-              toggleComponent.setValue(!!globalValue);
-
-              this.applySettingsUpdate({
-                $unset: ['show-add-list'],
-              });
-            });
+    this.listEditor(
+      metadata,
+      'metadata-keys',
+      t('Linked Page Metadata'),
+      local,
+      cleanupMetadataSettings,
+      (el, value) => {
+        el.addClass(c('draggable-setting-container'));
+        const keys: MetadataSetting[] = ((value as DataKey[]) || ([] as DataKey[])).map((k) => {
+          return {
+            ...MetadataSettingTemplate,
+            id: generateInstanceId(),
+            data: k,
+            win: getParentWindow(contentEl),
+          };
         });
-    });
 
-    new Setting(contentEl).setName(t('Archive completed cards')).then((setting) => {
-      let toggleComponent: ToggleComponent;
-
-      setting
-        .addToggle((toggle) => {
-          toggleComponent = toggle;
-
-          const [value, globalValue] = this.getSetting('show-archive-all', local);
-
-          if (value !== undefined && value !== null) {
-            toggle.setValue(value as boolean);
-          } else if (globalValue !== undefined && globalValue !== null) {
-            toggle.setValue(globalValue as boolean);
-          } else {
-            // default
-            toggle.setValue(true);
-          }
-
-          toggle.onChange((newValue) => {
-            this.applySettingsUpdate({
-              'show-archive-all': {
-                $set: newValue,
-              },
-            });
-          });
-        })
-        .addExtraButton((b) => {
-          b.setIcon('lucide-rotate-ccw')
-            .setTooltip(t('Reset to default'))
-            .onClick(() => {
-              const [, globalValue] = this.getSetting('show-archive-all', local);
-              toggleComponent.setValue(!!globalValue);
-
-              this.applySettingsUpdate({
-                $unset: ['show-archive-all'],
-              });
-            });
-        });
-    });
-
-    new Setting(contentEl).setName(t('Open as markdown')).then((setting) => {
-      let toggleComponent: ToggleComponent;
-
-      setting
-        .addToggle((toggle) => {
-          toggleComponent = toggle;
-
-          const [value, globalValue] = this.getSetting('show-view-as-markdown', local);
-
-          if (value !== undefined && value !== null) {
-            toggle.setValue(value as boolean);
-          } else if (globalValue !== undefined && globalValue !== null) {
-            toggle.setValue(globalValue as boolean);
-          } else {
-            // default
-            toggle.setValue(true);
-          }
-
-          toggle.onChange((newValue) => {
-            this.applySettingsUpdate({
-              'show-view-as-markdown': {
-                $set: newValue,
-              },
-            });
-          });
-        })
-        .addExtraButton((b) => {
-          b.setIcon('lucide-rotate-ccw')
-            .setTooltip(t('Reset to default'))
-            .onClick(() => {
-              const [, globalValue] = this.getSetting('show-view-as-markdown', local);
-              toggleComponent.setValue(!!globalValue);
-
-              this.applySettingsUpdate({
-                $unset: ['show-view-as-markdown'],
-              });
-            });
-        });
-    });
-
-    new Setting(contentEl).setName(t('Open board settings')).then((setting) => {
-      let toggleComponent: ToggleComponent;
-
-      setting
-        .addToggle((toggle) => {
-          toggleComponent = toggle;
-
-          const [value, globalValue] = this.getSetting('show-board-settings', local);
-
-          if (value !== undefined && value !== null) {
-            toggle.setValue(value as boolean);
-          } else if (globalValue !== undefined && globalValue !== null) {
-            toggle.setValue(globalValue as boolean);
-          } else {
-            // default
-            toggle.setValue(true);
-          }
-
-          toggle.onChange((newValue) => {
-            this.applySettingsUpdate({
-              'show-board-settings': {
-                $set: newValue,
-              },
-            });
-          });
-        })
-        .addExtraButton((b) => {
-          b.setIcon('lucide-rotate-ccw')
-            .setTooltip(t('Reset to default'))
-            .onClick(() => {
-              const [, globalValue] = this.getSetting('show-board-settings', local);
-              toggleComponent.setValue(!!globalValue);
-
-              this.applySettingsUpdate({
-                $unset: ['show-board-settings'],
-              });
-            });
-        });
-    });
-
-    new Setting(contentEl).setName(t('Search...')).then((setting) => {
-      let toggleComponent: ToggleComponent;
-
-      setting
-        .addToggle((toggle) => {
-          toggleComponent = toggle;
-
-          const [value, globalValue] = this.getSetting('show-search', local);
-
-          if (value !== undefined && value !== null) {
-            toggle.setValue(value as boolean);
-          } else if (globalValue !== undefined && globalValue !== null) {
-            toggle.setValue(globalValue as boolean);
-          } else {
-            // default
-            toggle.setValue(true);
-          }
-
-          toggle.onChange((newValue) => {
-            this.applySettingsUpdate({
-              'show-search': {
-                $set: newValue,
-              },
-            });
-          });
-        })
-        .addExtraButton((b) => {
-          b.setIcon('lucide-rotate-ccw')
-            .setTooltip(t('Reset to default'))
-            .onClick(() => {
-              const [, globalValue] = this.getSetting('show-search', local);
-              toggleComponent.setValue(!!globalValue);
-
-              this.applySettingsUpdate({
-                $unset: ['show-search'],
-              });
-            });
-        });
-    });
-
-    new Setting(contentEl).setName(t('Board view')).then((setting) => {
-      let toggleComponent: ToggleComponent;
-
-      setting
-        .addToggle((toggle) => {
-          toggleComponent = toggle;
-
-          const [value, globalValue] = this.getSetting('show-set-view', local);
-
-          if (value !== undefined && value !== null) {
-            toggle.setValue(value as boolean);
-          } else if (globalValue !== undefined && globalValue !== null) {
-            toggle.setValue(globalValue as boolean);
-          } else {
-            // default
-            toggle.setValue(true);
-          }
-
-          toggle.onChange((newValue) => {
-            this.applySettingsUpdate({
-              'show-set-view': {
-                $set: newValue,
-              },
-            });
-          });
-        })
-        .addExtraButton((b) => {
-          b.setIcon('lucide-rotate-ccw')
-            .setTooltip(t('Reset to default'))
-            .onClick(() => {
-              const [, globalValue] = this.getSetting('show-set-view', local);
-              toggleComponent.setValue(!!globalValue);
-
-              this.applySettingsUpdate({
-                $unset: ['show-set-view'],
-              });
-            });
-        });
-    });
-
-    contentEl.createEl('br');
-    contentEl.createEl('h4', { text: t('Debug') });
-
-    new Setting(contentEl)
-      .setName(t('Debug logging'))
-      .setDesc(
-        t(
-          'When toggled, the plugin will print detailed diagnostic logs to the developer console (Ctrl+Shift+I). Useful for troubleshooting the Note folder dropdown and other Choices.js-related issues. Off by default.'
-        )
-      )
-      .then((setting) => {
-        let toggleComponent: ToggleComponent;
-
-        setting
-          .addToggle((toggle) => {
-            toggleComponent = toggle;
-
-            const [value, globalValue] = this.getSetting('debug-logging', local);
-
-            if (value !== undefined && value !== null) {
-              toggle.setValue(value as boolean);
-            } else if (globalValue !== undefined && globalValue !== null) {
-              toggle.setValue(globalValue as boolean);
-            } else {
-              // default off
-              toggle.setValue(false);
-            }
-
-            toggle.onChange((newValue) => {
-              this.applySettingsUpdate({
-                'debug-logging': {
-                  $set: newValue,
-                },
-              });
-            });
+        renderMetadataSettings(el, contentEl, keys, (keys: MetadataSetting[]) =>
+          this.applySettingsUpdate({
+            'metadata-keys': {
+              $set: keys.map((k) => k.data),
+            },
           })
-          .addExtraButton((b) => {
-            b.setIcon('lucide-rotate-ccw')
-              .setTooltip(t('Reset to default'))
-              .onClick(() => {
-                const [, globalValue] = this.getSetting('debug-logging', local);
-                toggleComponent.setValue(!!globalValue);
+        );
+      }
+    );
 
-                this.applySettingsUpdate({
-                  $unset: ['debug-logging'],
-                });
-              });
-          });
-      });
-    this.constructW2Settings(contentEl, local);
+    this.toggle(
+      this.row(buttons, 'show-add-list').setName(t('Add a list')),
+      'show-add-list',
+      local,
+      true
+    );
+
+    this.toggle(
+      this.row(buttons, 'show-archive-all').setName(t('Archive completed cards')),
+      'show-archive-all',
+      local,
+      true
+    );
+
+    this.toggle(
+      this.row(buttons, 'show-view-as-markdown').setName(t('Open as markdown')),
+      'show-view-as-markdown',
+      local,
+      true
+    );
+
+    this.toggle(
+      this.row(buttons, 'show-board-settings').setName(t('Open board settings')),
+      'show-board-settings',
+      local,
+      true
+    );
+
+    this.toggle(
+      this.row(buttons, 'show-search').setName(t('Search...')),
+      'show-search',
+      local,
+      true
+    );
+
+    this.toggle(
+      this.row(buttons, 'show-set-view').setName(t('Board view')),
+      'show-set-view',
+      local,
+      true
+    );
+
+    this.constructW2Settings(group, local);
+    const debug = group('system', t('Debug'));
+    this.toggle(
+      this.row(debug, 'debug-logging')
+        .setName(t('Debug logging'))
+        .setDesc(
+          t(
+            'When toggled, the plugin will print detailed diagnostic logs to the developer console (Ctrl+Shift+I). Useful for troubleshooting the Note folder dropdown and other Choices.js-related issues. Off by default.'
+          )
+        ),
+      'debug-logging',
+      local
+    );
   }
 
-  private attachSettingsSearch(
-    wrapper: HTMLElement,
-    primary: HTMLElement,
-    more: HTMLDetailsElement,
-    renderMore: () => void,
-    local: boolean
-  ) {
-    const search = new SearchComponent(wrapper).setPlaceholder(t('Search settings'));
-    search.inputEl.addClass(c('settings-search-input'));
-    search.inputEl.setAttribute('aria-label', t('Search settings'));
-    const notice = wrapper.createEl('p', {
-      cls: `setting-item-description ${c('settings-search-notice')}`,
-      attr: { role: 'status' },
-    });
-    let query = '';
-    let previousOpen: boolean | null = null;
-    const options = { wipOnly: false, completedOnly: false };
-    const apply = () => {
-      const active = Boolean(normalizeSettingsQuery(query)) || options.wipOnly || options.completedOnly;
-      if (active) {
-        previousOpen ??= more.open;
-        renderMore();
-      }
-      const rows = [
-        ...Array.from(primary.querySelectorAll<HTMLElement>('.setting-item')),
-        ...Array.from(more.querySelectorAll<HTMLElement>('.setting-item')),
-      ];
-      const scope: SettingsScope = local ? 'local' : 'global';
-      const entries: SettingsSearchEntry[] = rows.map((row, index) => ({
-        key: row.dataset.kanbanSetting || `row-${index}`,
-        label: (row.querySelector('.setting-item-name')?.textContent || '').trim(),
-        description: (row.querySelector('.setting-item-description')?.textContent || '').trim(),
-        scope,
-      }));
-      const result = filterSettingsEntries(entries, query, options);
-      const matched = new Set(result.matched);
-      let foundPrimary = false;
-      let foundMore = false;
-      rows.forEach((row, index) => {
-        const found = matched.has(entries[index]);
-        row.hidden = !found;
-        if (found) {
-          if (primary.contains(row)) foundPrimary = true;
-          else foundMore = true;
-        }
-      });
-      primary.hidden = active && !foundPrimary;
-      more.hidden = active && !foundMore;
-      more.toggleClass(c('settings-filtering'), active);
-      if (active) {
-        more.open = foundMore;
-      } else if (previousOpen !== null) {
-        more.open = previousOpen;
-        previousOpen = null;
-      }
-      notice.setText(active ? `${t('Shown matches')}: ${matched.size} / ${result.total}` : '');
-    };
-
-    search.onChange((value) => {
-      query = value;
-      apply();
-    });
-
-    const filters = wrapper.createEl('details', { cls: c('settings-search-filters') });
-    filters.createEl('summary', { text: t('Search filters') });
-    new Setting(filters).setName(t('Only WIP settings')).addToggle((toggle) => {
-      toggle.onChange((value) => {
-        options.wipOnly = value;
-        apply();
-      });
-    });
-
-    new Setting(filters).setName(t('Only completed settings')).addToggle((toggle) => {
-      toggle.onChange((value) => {
-        options.completedOnly = value;
-        apply();
-      });
-    });
-  }
-
-  /**
-   * Волна 2: панель новых настроек (W2-CONTRACT §1, D36).
-   *
-   * Одна и та же функция рисует строки и в глобальных настройках плагина
-   * (`KanbanSettingsTab`), и в панели доски (`SettingsModal`) — поэтому каждый
-   * ключ автоматически доступен в двух местах. Локальное значение снимается
-   * кнопкой «вернуть как глобально» (`$unset` в `addW2ResetButton`).
-   */
-  constructW2Settings(contentEl: HTMLElement, local: boolean) {
-    contentEl.createEl('h3', { text: t(W2_UI_KEYS.sectionTitle) });
-
-    const groups: W2Group[] = ['storage', 'presets', 'dates', 'display'];
-
-    groups.forEach((group) => {
-      const rows = W2_SETTINGS_CATALOG.filter(
-        (descriptor) =>
-          descriptor.group === group &&
-          W2_IMPLEMENTED_SETTING_KEYS.includes(descriptor.key) &&
-          !PRIMARY_W2_SETTINGS.includes(descriptor.key)
-      );
-
-      if (!rows.length) return;
-
-      contentEl.createEl('h4', { text: t(W2_GROUP_LABELS[group].key) });
-      rows.forEach((descriptor) => {
-        this.buildW2SettingRow(contentEl, descriptor, local);
-      });
-    });
+  private constructW2Settings(group: SettingsGroup, local: boolean) {
+    const storage = group('system', t('Storage and paths'));
+    const presets = group('templates', t('Structure presets'));
+    const display = group('board', t('Board display'));
+    const deadlines = group('dates', t('Creation dates and deadlines'));
+    const archive = group('archive', t('Archive completed cards'));
+    const cards = group('cards', t('Card appearance'));
+    for (const descriptor of W2_SETTINGS_CATALOG) {
+      const key = descriptor.key;
+      if (!W2_IMPLEMENTED_SETTING_KEYS.includes(key) || PRIMARY_W2_SETTINGS.includes(key)) continue;
+      const target =
+        key === 'archive-done-auto' || key === 'archive-done-after-days'
+          ? archive
+          : key === 'subtask-display' || key === 'card-color-by-priority'
+            ? cards
+            : key === 'lane-overdue-counter' || key === 'lane-overdue-threshold-days'
+              ? deadlines
+              : { storage, presets, display, dates: deadlines }[descriptor.group];
+      this.buildW2SettingRow(target, descriptor, local);
+    }
   }
 
   private buildW2SettingRow(
     contentEl: HTMLElement,
     descriptor: W2SettingDescriptor,
-    local: boolean,
-    primary = false
+    local: boolean
   ) {
     const key = descriptor.key;
-    const { value, fallback, effective } = this.getW2SettingValue(key, local);
-
-    const setting = new Setting(contentEl)
+    const { fallback, effective } = this.getW2SettingValue(key, local);
+    const setting = this.row(contentEl, key)
       .setName(t(descriptor.labelKey))
       .setDesc(t(descriptor.descKey));
-
-    setting.settingEl.dataset.kanbanSetting = key;
-    if (!primary) addW2ScopeNote(setting, this.getW2ScopeNote(key, local, value, effective));
-
-    const resetToGlobal = (after?: () => void) => {
-      if (primary) {
-        this.addPrimaryInheritance(setting, key, after);
-        return;
-      }
-      addW2ResetButton({
-        setting,
-        manager: this,
-        key: key as keyof KanbanSettings,
-        onReset: after,
-      });
-    };
+    const inherited = () => normalizeW2ControlValue(key, this.plugin.settings[key] ?? fallback);
+    let restore: () => void = () => {};
 
     switch (descriptor.rowKind) {
       case 'toggle': {
@@ -1893,14 +1250,7 @@ export class SettingsManager {
             this.applySettingsUpdate({ [key]: { $set: next } } as any);
           });
         });
-
-        if (local) {
-          resetToGlobal(() => {
-            const inherited = this.plugin.settings[key] ?? fallback;
-            toggle.setValue(key === 'board-workflow-ui' ? inherited === true : Boolean(inherited));
-          });
-        }
-
+        restore = () => toggle.setValue(Boolean(inherited()));
         break;
       }
 
@@ -1915,14 +1265,7 @@ export class SettingsManager {
             this.applySettingsUpdate({ [key]: { $set: next } } as any);
           });
         });
-
-        if (local) {
-          resetToGlobal(() => {
-            const inherited = normalizeW2ControlValue(key, this.plugin.settings[key] ?? fallback);
-            dropdown.setValue(String(inherited ?? ''));
-          });
-        }
-
+        restore = () => dropdown.setValue(String(inherited() ?? ''));
         break;
       }
 
@@ -1931,6 +1274,7 @@ export class SettingsManager {
           text.inputEl.type = 'number';
           text.inputEl.min = String(descriptor.min ?? 0);
           text.setValue(effective === undefined || effective === null ? '' : String(effective));
+          restore = () => text.setValue(String(inherited() ?? ''));
 
           text.onChange((raw) => {
             const trimmed = raw.trim();
@@ -1949,8 +1293,6 @@ export class SettingsManager {
           });
         });
 
-        if (local) resetToGlobal();
-
         break;
       }
 
@@ -1960,6 +1302,7 @@ export class SettingsManager {
             text.inputEl.rows = 3;
             text.setValue(formatSectionMapText(effective));
             text.setPlaceholder(t(W2_UI_KEYS.sectionMapPlaceholder));
+            restore = () => text.setValue(formatSectionMapText(inherited()));
 
             text.onChange((raw) => {
               const map = parseSectionMapText(raw);
@@ -1983,8 +1326,10 @@ export class SettingsManager {
             if (key === 'focus-mode-manual-list') {
               text.setValue(normalizeLaneList(effective).join(', '));
               text.setPlaceholder(t(W2_UI_KEYS.laneListPlaceholder));
+              restore = () => text.setValue(normalizeLaneList(inherited()).join(', '));
             } else {
               text.setValue(typeof effective === 'string' ? effective : '');
+              restore = () => text.setValue(String(inherited() ?? ''));
             }
 
             text.onChange((raw) => {
@@ -2029,8 +1374,6 @@ export class SettingsManager {
           });
         }
 
-        if (local) resetToGlobal();
-
         break;
       }
 
@@ -2039,6 +1382,10 @@ export class SettingsManager {
           text.inputEl.rows = 8;
           text.setValue(formatKanbanCardTemplatesText(effective));
           text.setPlaceholder('[{"id":"example","name":"Example","body":"- [ ] New card"}]');
+          restore = () => {
+            text.inputEl.removeClass('error');
+            text.setValue(formatKanbanCardTemplatesText(inherited()));
+          };
 
           text.onChange((raw) => {
             const trimmed = raw.trim();
@@ -2062,19 +1409,22 @@ export class SettingsManager {
           });
         });
 
-        if (local) resetToGlobal();
-
         break;
       }
 
       case 'saved-views': {
-        if (local) resetToGlobal();
+        const names = addW2ScopeNote(setting, this.describeW2Value(key, effective));
+        restore = () => names.setText(this.describeW2Value(key, inherited()));
         break;
       }
 
       case 'subtasks': {
         const normalized = normalizeSubtaskDisplay(effective);
-
+        const inputs: ToggleComponent[] = [];
+        restore = () => {
+          const values = normalizeSubtaskDisplay(inherited());
+          inputs.forEach((input, index) => input.setValue(values[W2_SUBTASK_FIELDS[index]]));
+        };
         W2_SUBTASK_FIELDS.forEach((field) => {
           setting.controlEl.createSpan({
             cls: 'kanban-plugin__w2-subtask-label',
@@ -2082,6 +1432,8 @@ export class SettingsManager {
           });
 
           setting.addToggle((component) => {
+            inputs.push(component);
+            component.toggleEl.setAttribute('aria-label', t(W2_SUBTASK_LABEL_KEYS[field]));
             component.setValue(normalized[field]);
 
             component.onChange((next) => {
@@ -2100,14 +1452,13 @@ export class SettingsManager {
           });
         });
 
-        if (local) resetToGlobal();
-
         break;
       }
 
       default:
         break;
     }
+    if (local) this.addInheritance(setting, key, restore);
   }
 
   /** Значения новой настройки: локальное, глобальное и документированный дефолт. */
@@ -2122,18 +1473,6 @@ export class SettingsManager {
       fallback: any;
       effective: any;
     };
-  }
-
-  private getW2ScopeNote(key: W2SettingKey, local: boolean, value: unknown, effective: unknown) {
-    const shown = this.describeW2Value(key, effective);
-
-    const label = t(W2_UI_KEYS.currentValue);
-
-    if (!local) return `${label}: ${shown}`;
-
-    return value === undefined
-      ? `${label}: ${t(W2_UI_KEYS.globalValue)} (${shown})`
-      : `${label}: ${t(W2_UI_KEYS.overriddenOnBoard)} (${shown})`;
   }
 
   private describeW2Value(key: W2SettingKey, value: unknown): string {
@@ -2197,16 +1536,22 @@ export class SettingsManager {
   constructBoardStructurePresetSettings(contentEl: HTMLElement) {
     const presets = normalizeBoardStructurePresets(this.plugin.getBoardStructurePresets());
     let pendingPresets = presets;
-
-    contentEl.createEl('h3', { text: t('Board structure presets') });
-    contentEl.createEl('p', {
+    const editor = contentEl.createDiv({ cls: c('settings-presets') });
+    editor.dataset.kanbanSetting = 'board-structure-presets';
+    editor.dataset.searchLabel = [
+      t('Presets'),
+      t('Save preset list'),
+      t('Write the preset list to the shared Markdown presets file.'),
+    ].join(' ');
+    let reloadOptions: (next: BoardStructurePreset[]) => void;
+    editor.createEl('p', {
       cls: 'setting-item-description',
       text: t(
         'One preset per line: Name = Lane 1 | Lane 2. Presets are saved to a Markdown file and used only for new boards; existing boards and cards are untouched.'
       ),
     });
 
-    new Setting(contentEl)
+    new Setting(editor)
       .setName(t('Presets'))
       .setDesc(t('Example: Work = Backlog | In progress | Done'))
       .addTextArea((text) => {
@@ -2214,23 +1559,26 @@ export class SettingsManager {
         text.inputEl.rows = 4;
         text.onChange((value) => {
           pendingPresets = parsePresetsText(value);
+          presetSaveStatus.setText(t('Save the list to apply these changes.'));
         });
       });
 
-    const presetSaveStatus = contentEl.createEl('p', {
+    const presetSaveStatus = editor.createEl('p', {
       cls: 'setting-item-description',
       attr: { role: 'status', 'aria-live': 'polite' },
     });
 
-    new Setting(contentEl)
+    new Setting(editor)
       .setName(t('Save preset list'))
       .setDesc(t('Write the preset list to the shared Markdown presets file.'))
       .addButton((button) => {
-        button.setButtonText(t('Save')).onClick(async () => {
+        button.setButtonText(t('Save preset list')).onClick(async () => {
           try {
             const section = this.plugin.app.workspace.getActiveFile()?.parent?.path;
-            await this.plugin.runtime.presets.savePresets(pendingPresets, section);
-            presetSaveStatus.setText(t('Preset list saved'));
+            const submitted = pendingPresets;
+            await this.plugin.runtime.presets.savePresets(submitted, section);
+            reloadOptions(submitted);
+            if (pendingPresets === submitted) presetSaveStatus.setText(t('Preset list saved'));
           } catch (error) {
             console.warn('[Kanban] Could not save board structure presets.', error);
             presetSaveStatus.setText(t('Could not save board structure presets'));
@@ -2238,7 +1586,7 @@ export class SettingsManager {
         });
       });
 
-    new Setting(contentEl)
+    this.row(contentEl, 'board-structure-folder')
       .setName(t('Folder for new boards'))
       .setDesc(
         t('New boards created from a preset are placed here. Empty means the default location.')
@@ -2246,39 +1594,42 @@ export class SettingsManager {
       .addText((text) => {
         text
           .setPlaceholder(t('Default folder'))
-          .setValue(this.plugin.settings['board-structure-folder'] || '')
+          .setValue(this.settings['board-structure-folder'] || '')
           .onChange((value) => {
             this.applySettingsUpdate({
-            'board-structure-folder': { $set: value },
+              'board-structure-folder': { $set: value },
             });
           });
       });
 
-    new Setting(contentEl)
+    this.row(contentEl, 'board-structure-template')
       .setName(t('Context template'))
       .setDesc(t('Short text inserted at the top of new boards created from a preset.'))
       .addTextArea((text) => {
-        text.setValue(this.plugin.settings['board-structure-template'] || '');
+        text.setValue(this.settings['board-structure-template'] || '');
         text.inputEl.rows = 3;
         text.onChange((value) => {
           this.applySettingsUpdate({
-          'board-structure-template': { $set: value },
+            'board-structure-template': { $set: value },
           });
         });
       });
 
-    new Setting(contentEl)
+    this.row(contentEl, 'board-structure-default-preset')
       .setName(t('Preset for new boards'))
       .setDesc(t('Preset applied by the new board command. Ask means always show the picker.'))
       .addDropdown((dropdown) => {
-        dropdown.addOption('', t('Ask'));
-        for (const preset of presets) {
-          dropdown.addOption(preset.id, preset.name);
-        }
-        dropdown.setValue(this.plugin.settings['board-structure-default-preset'] || '');
+        reloadOptions = (next) => {
+          dropdown.selectEl.empty();
+          dropdown.addOption('', t('Ask'));
+          for (const preset of next) dropdown.addOption(preset.id, preset.name);
+          const selected = this.settings['board-structure-default-preset'];
+          dropdown.setValue(next.some((item) => item.id === selected) ? selected : '');
+        };
+        reloadOptions(presets);
         dropdown.onChange((value) => {
           this.applySettingsUpdate({
-          'board-structure-default-preset': { $set: value },
+            'board-structure-default-preset': { $set: value },
           });
         });
       });

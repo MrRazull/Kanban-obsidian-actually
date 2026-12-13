@@ -1,6 +1,8 @@
 import { TFile } from 'obsidian';
 import type { App } from 'obsidian';
 import { useEffect, useRef, useState } from 'preact/compat';
+import type { ComponentChildren } from 'preact';
+import { Icon } from '../Icon/Icon';
 
 import { hasWorkspaceNoteDraft, isWorkspaceNote, NotePickerModal } from '../../helpers/linkCardToNote';
 import { isEndInsideOpenCodeOrComment } from '../../helpers/noteBlocks';
@@ -19,11 +21,17 @@ interface DiscussionSummarySaveProps {
   board: TFile;
   summary: string;
   linkedNotes: TFile[];
+  destination?: SummaryDestination;
   disabled?: boolean;
+  children?: ComponentChildren;
 }
 
 type NoteTarget = { file: TFile; path: string };
 type Choice = NoteTarget | 'new' | null;
+export interface SummaryDestination {
+  choice?: Choice;
+  noteName?: string;
+}
 type Feedback = { kind: 'saved'; path: string; summary: string } | { kind: 'error'; key: string };
 
 const text = (key: string) => t(key as never) || key;
@@ -50,10 +58,10 @@ function resolveError(error: unknown): string {
 }
 
 export function DiscussionSummarySave({
-  app, board, summary, linkedNotes, disabled = false,
+  children, app, board, summary, linkedNotes, destination, disabled = false,
 }: DiscussionSummarySaveProps) {
-  const [choice, setChoice] = useState<Choice | undefined>(undefined);
-  const [noteName, setNoteName] = useState('');
+  const [choice, setChoice] = useState<Choice | undefined>(destination?.choice);
+  const [noteName, setNoteName] = useState(destination?.noteName ?? '');
   const [feedback, setFeedback] = useState<Feedback>();
   const [saving, setSaving] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -87,8 +95,12 @@ export function DiscussionSummarySave({
   }, []);
 
   useEffect(() => {
-    if (choice === 'new') nameInput.current?.focus();
-  }, [choice]);
+    if (choice === 'new' && destination?.choice !== 'new') nameInput.current?.focus();
+    if (destination) {
+      destination.choice = choice;
+      destination.noteName = noteName;
+    }
+  }, [choice, destination, noteName]);
 
   const name = validNoteName(noteName);
   const parent = board.parent;
@@ -196,13 +208,15 @@ export function DiscussionSummarySave({
           disabled={!enabled}
           onClick={chooseNote}
         >
+          <span aria-hidden="true"><Icon name="lucide-folder-open" /></span>
           {text(choice ? 'Choose another summary note' : 'Save summary to a note…')}
         </button>
         <button type="button" data-workspace-action="choose-new-summary-note" disabled={!enabled || !parent}
-          onClick={() => choose('new')}
+          title={text('Create separate note')} aria-pressed={choice === 'new'} onClick={() => choose('new')}
         >
-          {text('Create separate note')}
+          <span aria-hidden="true"><Icon name="lucide-plus" /></span>{text('New note')}
         </button>
+        {children}
       </div>
       {choice === 'new' && (
         <label>

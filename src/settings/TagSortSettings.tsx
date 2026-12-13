@@ -54,6 +54,7 @@ function Item({ isStatic, tagIndex, tag, deleteTag, updateTag }: ItemProps) {
         <div>
           <input
             type="text"
+            aria-label={t('Tag')}
             value={tag.data.tag}
             onChange={(e) => updateTag((e.target as HTMLInputElement).value)}
           />
@@ -79,9 +80,14 @@ function Item({ isStatic, tagIndex, tag, deleteTag, updateTag }: ItemProps) {
           </Droppable>
         )}
         <div className={c('setting-button-wrapper')}>
-          <div className="clickable-icon" onClick={deleteTag} aria-label={t('Delete')}>
+          <button
+            type="button"
+            className={c('remove-rule')}
+            onClick={deleteTag}
+            aria-label={`${t('Remove from tag order')} · ${tag.data.tag || tagIndex + 1}`}
+          >
             <Icon name="lucide-trash-2" />
-          </div>
+          </button>
           <div
             className="mobile-option-setting-drag-icon clickable-icon"
             aria-label={t('Drag to rearrange')}
@@ -263,6 +269,7 @@ function TagSettings(props: TagSortSettingsProps) {
       </div>
       <div className={c('setting-key-input-wrapper')}>
         <input
+          aria-label={t('Tag')}
           placeholder="#tag"
           type="text"
           value={inputValue}
@@ -287,6 +294,7 @@ function TagSettings(props: TagSortSettingsProps) {
           {...inputProps}
         />
         <button
+          type="button"
           aria-label={t('Add tag')}
           onClick={() => {
             newTag();

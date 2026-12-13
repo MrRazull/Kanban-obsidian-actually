@@ -15,7 +15,10 @@ function blockIdOf(item: Item): string {
 }
 
 function titleRawOf(item: Item): string {
-  return typeof item?.data?.titleRaw === 'string' ? item.data.titleRaw : '';
+  const title = typeof item?.data?.titleRaw === 'string' ? item.data.titleRaw : '';
+  // A checkbox-bearing card can legitimately have the exact same visible
+  // title as a linked task. Never transfer its session identity to the link.
+  return item?.data?.taskBinding ? '\0binding:' + title : title;
 }
 
 function cardIdentity(item: Item): string {

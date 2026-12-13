@@ -42,6 +42,7 @@ const stubs = {
   '../../helpers/workspaceNotes': `export const workspaceNoteText = snapshot => snapshot?.markdown ?? '';`,
   '../../lang/helpers': `export const t = value => value;`,
   '../context': `export const KanbanContext = { name: 'KanbanContext' };`,
+  '../Icon/Icon': `export const Icon = 'Icon';`,
 };
 
 export async function loadBoardNoteEditor(root = process.cwd()) {
@@ -244,6 +245,7 @@ export function installFakePreviewDom() {
     setAttribute(name, value) {
       this.attributes.set(name, String(value));
     }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
     hasAttribute(name) { return this.attributes.has(name); }
   }
 

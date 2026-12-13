@@ -9,11 +9,13 @@ import { appendAndLimitArchive, countArchiveTrim } from '../helpers/archiveLimit
 import { getTasksPluginSettings } from '../parsers/helpers/inlineMetadata';
 import { appendCardSource, getCardSource, parseCardSourceLink } from '../helpers/cardSource';
 import { splitLinkTarget } from '../helpers/linkTargets';
+import { locateCards, confirmLocatedCard, type CardLocator } from '../helpers/cardReveal';
+import { t } from '../lang/helpers';
 import { collectDoneSymbols, collectCancelledSymbols, getCheckCharKind, isDoneSymbol } from '../helpers/taskStatus';
 import { getDefaultW2Paths, normalizeVaultPath, resolveW2Path, W2_SETTING_KEYS } from '../settings/w2Settings';
 import type { W2KanbanSettings } from '../settings/w2Settings';
 import { BoardStructurePresetStore } from './structurePresets';
-import { AnalysisCard, analysisCards, boardInspectionMarkdown, cardLink, doneAgeCandidates, inspectBoard, urgentDashboard } from './boardAnalysis';
+import { AnalysisCard, analysisCards, withCurrentStatuses, boardInspectionMarkdown, cardLink, doneAgeCandidates, inspectBoard, urgentDashboard } from './boardAnalysis';
 import { CardIndex } from './cardIndex';
 import { normalizeCardTemplates,renderCardTemplate } from './cardTemplates';
 import { meetingCards,meetingSections } from './meetingImport';
@@ -107,6 +109,7 @@ export class KanbanRuntime {
   private disposed=false;
   private readonly captureCompanions = new WeakMap<WorkspaceLeaf, WorkspaceLeaf>();
   private captureDialogOpen = false;
+  private searchPicker?: FuzzySuggestModal<AnalysisCard>;
   constructor(readonly plugin:KanbanPlugin) {
     this.journalStorage={
       readText:async path=>{const file=plugin.app.vault.getAbstractFileByPath(path);if(!file)return null;if(!(file instanceof TFile))throw new Error('Journal path is a folder');return plugin.app.vault.read(file);},
@@ -179,9 +182,12 @@ export class KanbanRuntime {
     command('compare-snapshot','Сравнить доску со снимком',()=>this.compareSnapshotDialog());
   }
   assertActive(){if(this.disposed)throw new Error('Плагин выгружен; откройте команду заново.');}
-  dispose(){this.disposed=true;this.index.clear();this.journalSessions.clear();this.journals.clear();this.presetStores.clear();}
+  dispose(){this.disposed=true;this.searchPicker?.close();this.index.clear();this.journalSessions.clear();this.journals.clear();this.presetStores.clear();}
   attachManager(manager:StateManager) {
-    manager.onBoardCommitted=commit=>this.recordCommit(manager,commit);
+    manager.onBoardCommitted=commit=>{
+      this.plugin.taskBindings?.store.index.update(manager.file.path, commit.after);
+      return this.recordCommit(manager,commit);
+    };
   }
   private journalSettings(manager:StateManager,board?:Board,global:KanbanSettings=this.plugin.settings):W2KanbanSettings {
     const result:W2KanbanSettings={};
@@ -264,16 +270,18 @@ export class KanbanRuntime {
     if(!file||(!hasFrontmatterKey(file)&&!manager?.state?.data?.frontmatter?.['kanban-plugin']))throw new Error('Откройте Kanban-доску.');return file;
   }
   private taskSettings(){return getTasksPluginSettings(this.plugin.app)?.statusSettings;}
-  async cards():Promise<AnalysisCard[]>{
+  async cards(cancelled: () => boolean = () => false):Promise<AnalysisCard[]>{
     const files=this.boardFiles(),byPath=new Map(files.map(file=>[file.path,file]));
     const paths=files.map(file=>file.path);
     for(const path of this.indexProblems.keys())if(!byPath.has(path))this.indexProblems.delete(path);
     const result=await this.index.refresh(paths,async path=>{
-      try {const rows=analysisCards((await this.readBoard(byPath.get(path))).board,path,this.taskSettings());this.indexProblems.delete(path);return rows;}
-      catch(error){this.indexProblems.set(path,error instanceof Error?error.message:String(error));return [];}
-    });
+      try {const rows=analysisCards(await this.plugin.readIndexBoard(byPath.get(path), path), path);this.indexProblems.delete(path);return rows;}
+      catch(error){this.indexProblems.set(path,error instanceof Error?error.message:String(error));return null;}
+    }, () => this.disposed || cancelled());
+    if (cancelled()) return [];
     for(const path of this.index.unsettledPaths)if(byPath.has(path))this.indexProblems.set(path,'Доска менялась во время чтения; повторите поиск.');
-    return result;
+    this.assertActive();
+    return withCurrentStatuses(result, this.taskSettings());
   }
   async ensureFolders(path:string) {
     if(!normalizeVaultPath(path).ok)throw new Error('Путь должен быть относительным и оставаться внутри vault.');
@@ -299,9 +307,119 @@ export class KanbanRuntime {
   async dashboard(){const cards=await this.cards();const excluded=[...this.indexProblems.keys()];
     const coverage=`\n## Покрытие\n\nДосок найдено: ${this.boardFiles().length}; исключено из-за ошибок: ${excluded.length}.\n`+excluded.map(path=>`- [[${path}]]`).join('\n');
     return this.report('Что горит',urgentDashboard(cards,moment().format('YYYY-MM-DD'),moment().add(7,'days').format('YYYY-MM-DD'))+coverage);}
-  async searchDialog(){const cards=await this.cards();if(this.indexProblems.size)new Notice(`Поиск неполный: ${this.indexProblems.size} досок не удалось прочитать.`);
-    const card=await choose(this.plugin,cards,c=>`${c.title} · ${c.board} · ${c.lane}`,'Поиск карточек на всех досках');
-    if(card)await this.plugin.app.workspace.openLinkText(card.board+(card.blockId?'#^'+card.blockId:''),'',false);}
+  /** Let the user type and cancel immediately, without displaying a partial index as complete. */
+  private chooseIndexedCard(): Promise<AnalysisCard | null> {
+    this.searchPicker?.close();
+    return new Promise((resolve, reject) => {
+      let cards: AnalysisCard[] = [];
+      let closed = false;
+      const owner = this;
+      class SearchPicker extends FuzzySuggestModal<AnalysisCard> {
+        getItems() { return cards; }
+        getItemText(c: AnalysisCard) { return [c.title, c.board, c.lane].join(' · '); }
+        onChooseItem(card: AnalysisCard) { resolve(card); }
+        onClose() {
+          closed = true;
+          if (owner.searchPicker === this) owner.searchPicker = undefined;
+          super.onClose();
+          // Obsidian may call onChooseItem synchronously after onClose.
+          Promise.resolve().then(() => resolve(null));
+        }
+      }
+      const picker = new SearchPicker(this.plugin.app);
+      this.searchPicker = picker;
+      picker.setPlaceholder('Поиск карточек на всех досках');
+      picker.emptyStateText = 'Ищу карточки на досках…';
+      picker.inputEl.setAttribute('aria-busy', 'true');
+      picker.open();
+      void this.cards(() => closed).then(result => {
+        if (closed) return;
+        cards = result;
+        if (this.indexProblems.size) {
+          const paths = [...this.indexProblems.keys()];
+          const listed = paths.slice(0, 5).join('\n') + (paths.length > 5 ? '\n…' : '');
+          new Notice('Поиск неполный. Не удалось прочитать досок: ' + paths.length + '\n' + listed + '\nПовторите поиск.');
+        }
+        picker.emptyStateText = 'Карточки не найдены';
+        picker.inputEl.removeAttribute('aria-busy');
+        // Use the owning window's event and keep the query typed during loading.
+        const EventClass = picker.inputEl.ownerDocument.defaultView?.Event ?? Event;
+        picker.inputEl.dispatchEvent(new EventClass('input', { bubbles: true }));
+      }).catch(error => {
+        if (closed) return;
+        reject(error);
+        picker.close();
+      });
+    });
+  }
+
+  async searchDialog() {
+    const card = await this.chooseIndexedCard();
+    if (!card) return;
+    this.assertActive();
+    if (card.blockId) {
+      await this.plugin.app.workspace.openLinkText(card.board + '#^' + card.blockId, '', false);
+      return;
+    }
+    const file = this.plugin.app.vault.getAbstractFileByPath(card.board);
+    if (!(file instanceof TFile) || (await this.revealLocatedCard(file, card)) === false) {
+      new Notice(t('The card changed or is ambiguous. Search again.'));
+    }
+  }
+
+  /** For integrations that already resolved an exact, current item via readBoard. */
+  async openLocatedCard(file: TFile, itemId: string, verify?: (board: Board) => boolean): Promise<boolean> {
+    this.assertActive();
+    const board = this.plugin.getStateManager(file)?.state;
+    if (!board) return false;
+    for (const lane of board.children) {
+      const item = lane.children.find(value => value.id === itemId);
+      if (item) return !!(await this.revealLocatedCard(file, {
+        board: file.path, lane: lane.data.title, text: item.data.titleRaw,
+        checkChar: item.data.checkChar, blockId: item.data.blockId,
+      }, itemId, verify));
+    }
+    return false;
+  }
+
+  private async revealLocatedCard(
+    file: TFile, expected: CardLocator, knownItemId?: string, verify?: (board: Board) => boolean
+  ): Promise<boolean | null> {
+    const { workspace, vault } = this.plugin.app;
+    const valid = () => file.path === expected.board && vault.getAbstractFileByPath(expected.board) === file;
+    if (!valid()) return false;
+    const active = workspace.activeLeaf;
+    const open = workspace.getLeavesOfType(kanbanViewType).filter(leaf =>
+      leaf.getRoot() === active?.getRoot() && leaf.getViewState().state?.file === expected.board);
+    const leaf = open.find(value => value === active) ??
+      open.find(value => value.view instanceof KanbanView && value.view.file === file) ??
+      open[0] ?? workspace.getLeaf('tab');
+    if (!open.length) await leaf.setViewState({ type: kanbanViewType, state: { file: file.path }, active: true });
+    await workspace.revealLeaf(leaf);
+    this.assertActive();
+    const view = leaf.view;
+    if (!(view instanceof KanbanView) || view.file !== file || !valid()) return false;
+    const { board } = await this.readBoard(file);
+    if (verify && !verify(board)) return false;
+    const matches = locateCards(board, file.path, expected);
+    if (!matches.length) return false;
+    let target = knownItemId ? matches.find(value => value.itemId === knownItemId) : matches[0];
+    if (!knownItemId && matches.length > 1) {
+      const picked = await choose(this.plugin, matches,
+        value => value.lane + ' · колонка ' + value.laneNumber + ' · карточка ' + value.cardNumber +
+          (value.previous ? ' · после «' + value.previous + '»' : ' · первая в колонке'),
+        'Найдено несколько одинаковых карточек. Выберите нужную');
+      if (!picked) return null;
+      if (!valid()) return false;
+      const fresh = await this.readBoard(file);
+      target = confirmLocatedCard(fresh.board, file.path, picked, matches.length);
+    }
+    this.assertActive();
+    if (!target || !valid() || leaf.view !== view || view.file !== file) return false;
+    workspace.setActiveLeaf(leaf, { focus: true });
+    const result = await view.revealCapturedCard('', { location: { target, matchCount: matches.length } });
+    return result.status === 'revealed';
+  }
   async chooseTarget():Promise<CaptureTarget|null> {
     const last=this.plugin.appState.lastCaptureTarget as CaptureTarget|undefined;
     const files=this.boardFiles().sort((a,b)=>Number(b.path===last?.path)-Number(a.path===last?.path)||a.path.localeCompare(b.path));
@@ -733,7 +851,7 @@ export class KanbanRuntime {
   async editCardWithTasks(file:TFile,itemId:string):Promise<boolean>{
     const {manager,board}=await this.readBoard(file),item=board.children.reduce<Item[]>((all,lane)=>all.concat(lane.children),[]).find(c=>c.id===itemId);if(!item)throw new Error('Карточка больше не существует.');
     const api=(this.plugin.app as any).plugins?.plugins?.['obsidian-tasks-plugin']?.apiV1;
-    const edited=await editTaskFirstLine(api,item.data);if(edited.action==='noop')return false;
+    const edited=await editTaskFirstLine(api,item.data,file.path);if(edited.action==='noop')return false;
     this.assertActive();
     if(edited.action!=='change')throw new Error('reason' in edited?edited.reason:'Tasks не изменил карточку.');
     return manager.transact(current=>{let found=false;const children=current.children.map(lane=>({...lane,children:lane.children.map(card=>{

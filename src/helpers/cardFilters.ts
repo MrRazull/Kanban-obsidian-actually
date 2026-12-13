@@ -102,7 +102,7 @@ export const matchesCardFilter = (
 };
 
 /** Все теги доски в нормализованном виде, по алфавиту — для выпадающего списка. */
-export const collectFilterTags = (cards: CardFilterCard[]): string[] => {
+export const collectFilterTags = (cards: ReadonlyArray<Pick<CardFilterCard, 'tags'>>): string[] => {
   const tags = new Set<string>();
 
   cards.forEach((card) => {

@@ -136,9 +136,11 @@ export function createSearchSelect({
   manager,
 }: CreateSearchSelectParams) {
   return (setting: Setting) => {
+    let reset: () => void;
     setting.controlEl.createEl('select', {}, (el) => {
       // el must be in the dom, so we setTimeout
-      el.win.setTimeout(() => {
+      const win = el.win;
+      const timer = win.setTimeout(() => {
         let list = choices;
 
         const [value, globalValue] = manager.getSetting(key, local);
@@ -324,6 +326,7 @@ export function createSearchSelect({
           c.setChoiceByValue(value);
         }
 
+        reset = () => { c.setChoiceByValue(''); };
         const onChange = (e: CustomEvent) => {
           const val = e.detail.value;
 
@@ -348,11 +351,13 @@ export function createSearchSelect({
         });
       });
 
+      manager.cleanupFns.push(() => win.clearTimeout(timer));
       if (warningText) {
         setting.descEl.createDiv({}, (div) => {
           div.createEl('strong', { text: warningText });
         });
       }
     });
+    return () => reset?.();
   };
 }

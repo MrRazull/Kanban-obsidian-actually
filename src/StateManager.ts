@@ -127,12 +127,14 @@ export class StateManager {
     }
     if (!this.viewSet.has(view)) return;
 
-    if (shouldParseData) {
-      await this.newBoard(view, data);
+    // A cancelled first view can leave a retained writer without any published board.
+    if (shouldParseData || !this.state) {
+      if (!await this.newBoard(view, data)) return;
     } else {
-      await view.prerender(this.state);
+      if (await view.prerender(this.state) === false) return;
     }
 
+    if (!this.viewSet.has(view)) return;
     view.populateViewState(this.state.data.settings);
   }
 
@@ -157,10 +159,12 @@ export class StateManager {
   async newBoard(view: KanbanView, md: string) {
     try {
       const board = this.getParsedBoard(md);
-      await view.prerender(board);
+      if (await view.prerender(board) === false || !this.viewSet.has(view)) return false;
       this.setState(board, false);
+      return true;
     } catch (e) {
       this.setError(e);
+      return false;
     }
   }
 

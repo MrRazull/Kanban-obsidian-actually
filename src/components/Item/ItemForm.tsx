@@ -4,6 +4,7 @@ import useOnclickOutside from 'react-cool-onclickoutside';
 import { t } from 'src/lang/helpers';
 
 import { MarkdownEditor, allowNewLine } from '../Editor/MarkdownEditor';
+import { Icon } from '../Icon/Icon';
 import { getDropAction } from '../Editor/helpers';
 import { KanbanContext } from '../context';
 import { c } from '../helpers';
@@ -69,6 +70,7 @@ export function ItemForm({ addItems, editState, setEditState, hideButton }: Item
   return (
     <div className={c('item-button-wrapper')}>
       <button
+        type="button"
         className={c('new-item-button')}
         aria-label={t('Add a card')}
         onClick={() => setEditState({ x: 0, y: 0 })}
@@ -78,7 +80,7 @@ export function ItemForm({ addItems, editState, setEditState, hideButton }: Item
           }
         }}
       >
-        <span className={c('item-button-plus')}>+</span> {t('Add a card')}
+        <Icon name="lucide-plus" /> {t('Add a card')}
       </button>
     </div>
   );

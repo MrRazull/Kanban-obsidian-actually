@@ -7,19 +7,28 @@ import { buildSettingsPatch } from './.build/settingsBlock.js';
 
 const ui = `
   export class Setting {
-    constructor() { this.controls=[];this.controlEl={createSpan(){}};this.settingEl={dataset:{}};globalThis.__w2Rows.push(this); }
-    setName(name){this.name=name;return this;} setDesc(desc){this.desc=desc;return this;}
-    addToggle(fn){const c={options:[],inputEl:{addClass(){},removeClass(){}},setValue(v){if(this.value!==v){this.value=v;this.change?.(v);}return this;},onChange(fn){this.change=fn;return this;}};fn(c);this.controls.push(c);return this;}
+    constructor(parent) {
+      this.controls=[];
+      this.settingEl=parent.createDiv({cls:'setting-item'});
+      this.nameEl=this.settingEl.createDiv({cls:'setting-item-name'});
+      this.descEl=this.settingEl.createDiv({cls:'setting-item-description'});
+      this.controlEl=this.settingEl.createDiv();
+      globalThis.__w2Rows.push(this);
+    }
+    setName(name){this.nameEl.setText(name);this.name=name;return this;} setDesc(desc){this.descEl.setText(desc);this.desc=desc;return this;}
+    addToggle(fn){const c={options:[],toggleEl:this.controlEl.createDiv(), inputEl:this.controlEl.createEl('input'),setValue(v){if(this.value!==v){this.value=v;this.change?.(v);}return this;},onChange(fn){this.change=fn;return this;}};this.controls.push(c);fn(c);return this;}
     addText(fn){return this.addToggle(c=>{c.setPlaceholder=()=>c;fn(c);});}
-    addDropdown(fn){return this.addToggle(c=>{c.addOption=(value,label)=>{c.options.push({value,label});return c;};fn(c);});}
+    addDropdown(fn){return this.addToggle(c=>{c.selectEl={empty(){c.options=[];}};c.addOption=(value,label)=>{c.options.push({value,label});return c;};fn(c);});}
+    addMomentFormat(fn){return this.addText(c=>{c.setSampleEl=c.setDefaultFormat=()=>c;fn(c);});}
     addTextArea(fn){return this.addText(fn);}
-    addButton(fn){const c={buttonEl:{addClass(){},hidden:false},setButtonText(){return this;},onClick(fn){this.click=fn;return this;}};fn(c);this.controls.push(c);return this;}
+    addButton(fn){const c={buttonEl:this.controlEl.createEl('button'),setButtonText(){return this;},onClick(fn){this.click=fn;return this;}};fn(c);this.controls.push(c);return this;}
     then(fn){fn(this);return this;}
   }
   export class SearchComponent {
-    inputEl={addClass(){},setAttribute(){}};
+    constructor(parent){this.inputEl=parent.createEl('input');parent.win.search=this;}
     setPlaceholder(){return this;}
-    onChange(){return this;}
+    setValue(v){this.value=v;return this;}
+    onChange(fn){this.change=fn;return this;}
   }
   export class Modal {} export class PluginSettingTab {} export class DropdownComponent {} export class ToggleComponent {};
 `;
@@ -30,13 +39,15 @@ const stubs = {
   './dnd/util/getWindow':`export const getParentWindow=()=>globalThis;`,
   './lang/helpers':`export const t=s=>s;`,
   './parsers/common':`export const frontmatterKey='kanban-plugin';`,
-  './settingHelpers':`export const addW2ResetButton=({setting,manager,key,onReset})=>{setting.hasReset=true;setting.reset=()=>{onReset?.();manager.applySettingsUpdate({$unset:[key]});};},addW2ScopeNote=(setting,note)=>{setting.scopeNote=note;return {setText(value){setting.scopeNote=value;}};},addW2SelectOptions=(dropdown,options)=>options.forEach(option=>dropdown.addOption(option.value,option.labelKey)),
-    createSearchSelect=()=>{},getListOptions=()=>({}),defaultDateTrigger='@',defaultMetadataPosition='',defaultTimeTrigger='';`,
+  './settingHelpers':`export const addW2ResetButton=({setting,manager,key,onReset})=>{setting.hasReset=true;setting.reset=()=>{onReset?.();manager.applySettingsUpdate({$unset:[key]});};},addW2ScopeNote=(setting,note)=>{const span=setting.descEl.createDiv({text:note});setting.scopeNote=note;return {setText(value){setting.scopeNote=value;span.setText(value);}};},addW2SelectOptions=(dropdown,options)=>options.forEach(option=>dropdown.addOption(option.value,option.labelKey)),
+    createSearchSelect=()=>()=>()=>{},getListOptions=()=>{globalThis.__kanbanListLoads++;return {};},defaultDateTrigger='@',defaultMetadataPosition='',defaultTimeTrigger='';`,
   './settings/DateColorSettings':`export const cleanUpDateSettings=()=>{},renderDateSettings=()=>{};`,
   './settings/MetadataSettings':`export const cleanupMetadataSettings=()=>{},renderMetadataSettings=()=>{};`,
   './settings/TagColorSettings':`export const cleanUpTagSettings=()=>{},renderTagSettings=()=>{};`,
   './settings/TagSortSettings':`export const cleanUpTagSortSettings=()=>{},renderTagSortSettings=()=>{};`,
 };
+stubs['../components/helpers']=stubs['./components/helpers'];
+stubs['../lang/helpers']=stubs['./lang/helpers'];
 const bundled=await build({entryPoints:['src/Settings.ts'],bundle:true,write:false,format:'esm',platform:'node',logLevel:'silent',
   plugins:[{name:'settings-services',setup(b){
     b.onResolve({filter:/.*/},args=>args.path in stubs?{path:args.path,namespace:'settings-test'}:undefined);
@@ -44,16 +55,35 @@ const bundled=await build({entryPoints:['src/Settings.ts'],bundle:true,write:fal
   }}]});
 const {SettingsManager,settingKeyLookup}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 
-function settingsContainer(win) {
+function settingsContainer(win, parent, options={}) {
+  const {cls='',attr={},text=''}=options;
   return {
-    win,
-    dataset:{},
-    createEl:()=>settingsContainer(win),
-    createDiv:()=>settingsContainer(win),
-    setText(){},
-    setAttribute(){},
-    addClass(){},
-    addEventListener(){},
+    win, parent, attr, cls, textContent:text, children:[], dataset:{}, listeners:{},
+    createEl(tag,options={},callback){
+      const child=settingsContainer(win,this,options);
+      child.tag=tag;
+      this.children.push(child);
+      callback?.(child);
+      return child;
+    },
+    createDiv(opts){return this.createEl('div',opts);},
+    createSpan(opts){return this.createEl('span',opts);},
+    setText(text){this.textContent=text;},
+    appendText(){}, appendChild(){},
+    setAttribute(name,value){this.attr[name]=value;},
+    setAttr(name,value){this.setAttribute(name,value);},
+    addClass(cls){this.cls+=' '+cls;},removeClass(){},toggleClass(){},
+    addEventListener(event,fn){this.listeners[event]=fn;},
+    click(){this.listeners.click();},focus(){this.win.focused=this;},
+    descendants(){return this.children.flatMap(el=>[el,...el.descendants()]);},
+    querySelectorAll(selector){
+      return this.descendants().filter(el=>selector.startsWith('.')
+        ?el.cls.split(' ').includes(selector.slice(1))
+        :el.dataset.kanbanSetting && (!selector.includes(':not')||!el.hidden));
+    },
+    querySelector(selector){return this.querySelectorAll(selector)[0];},
+    closest(selector){assert.equal(selector,'[hidden]');return this.hidden?this:this.parent?.closest(selector);},
+    byAttr(name,value){return this.descendants().find(el=>el.attr[name]===value);},
   };
 }
 
@@ -62,16 +92,19 @@ function harness(local=true,globalSettings={},boardSettings=local?{}:globalSetti
   let output,callbacks=new Map(),nextTimer=0;
   const win={setTimeout(fn){callbacks.set(++nextTimer,fn);return nextTimer;},clearTimeout(id){callbacks.delete(id);}};
   globalThis.window=win;
+  globalThis.__kanbanListLoads=0;
+  globalThis.createFragment=fn=>{const el=settingsContainer(win);fn(el);return el;};
   const manager=new SettingsManager(
-    {app:{},settings:globalSettings},
+    {app:{},settings:globalSettings,getBoardStructurePresets:()=>[]},
     {onSettingsChange:s=>{output=s;}},
     boardSettings
   );
   const content=settingsContainer(win);
   manager.constructUI(content,local?'Example board':'For all boards',local);
   const primary=globalThis.__w2Rows.map(row=>row.settingEl.dataset.kanbanSetting).filter(Boolean);
-  manager.constructW2Settings(content,local);
-  return {manager,primary,rows:globalThis.__w2Rows,output:()=>output,
+  const open=id=>content.byAttr('data-kanban-section',id).click();
+  open('board');
+  return {manager,primary,open,content,win,rows:globalThis.__w2Rows,output:()=>output,
     async flush(){for(const [id,fn] of [...callbacks]){callbacks.delete(id);await fn();}}};
 }
 
@@ -89,7 +122,7 @@ test('root-integrated storage, creation, archive, preset and saved-view rows are
 
 test('subtask UI exposes all four independent display controls',()=>{
   const h=harness();
-  assert.equal(h.rows.find(row=>row.name==='Subtask display').controls.length,4);
+  assert.equal(h.rows.find(row=>row.name==='Subtask display').controls.filter(c=>c.toggleEl).length,4);
 });
 
 test('journal setting is a global default and can be overridden on a board',async()=>{
@@ -185,9 +218,9 @@ test('saved-view Settings row summarizes definitions and resets board overrides 
   const definitions=[{id:'work',name:'Work',conditions:{tag:'work'}}];
   const board=harness(true,{'kanban-saved-views':definitions});
   const boardRow=board.rows.find(row=>row.name==='Saved named views');
-  assert.ok(boardRow.hasReset);
-  assert.match(boardRow.scopeNote,/1: Work/);
-  assert.equal(boardRow.controls.length,0,'CRUD remains in the board view toolbar');
+  assert.equal(boardRow.controls.length,1,'only a reset button, CRUD remains in the board toolbar');
+  assert.equal(boardRow.controls[0].buttonEl.hidden,true);
+  assert.match(boardRow.descEl.children[0].textContent,/1: Work/);
 
   const global=harness(false,{'kanban-saved-views':definitions});
   const globalRow=global.rows.find(row=>row.name==='Saved named views');
@@ -206,8 +239,7 @@ test('legacy structure preset editor loads the file-backed list and saves only o
   };
   globalThis.__w2Rows=[];
   const manager=new SettingsManager(plugin,{onSettingsChange:()=>{}},{});
-  const status={setText(){}};
-  const content={createEl:()=>status};
+  const content=settingsContainer(globalThis.window);
   manager.constructBoardStructurePresetSettings(content);
 
   const list=globalThis.__w2Rows.find(row=>row.name==='Presets').controls[0];
@@ -217,6 +249,8 @@ test('legacy structure preset editor loads the file-backed list and saves only o
 
   await globalThis.__w2Rows.find(row=>row.name==='Save preset list').controls[0].click();
   assert.equal(saveCall.section,'Work/Team');
+  const picker=globalThis.__w2Rows.find(row=>row.name==='Preset for new boards').controls[0];
+  assert.deepEqual(picker.options.map(o=>o.label),['Ask','Review']);
   assert.deepEqual(saveCall.values.map(({name,lanes})=>({name,lanes})),[
     {name:'Review',lanes:['Todo','Review','Done']},
   ]);
@@ -279,4 +313,87 @@ test('board settings panel patches the current board, preserving edits since the
   assert.deepEqual(sm.state.data.settings,{external:true,'focus-mode':'hide'});
   sm.updateViewSettings=async()=>false;
   assert.equal(await config.onSettingsChange({'focus-mode':'hide'}),true,'a no-op must not be displayed as a save failure');
+});
+
+test('section buttons, cross-section search and clear preserve the chosen page without writes',async()=>{
+  const h=harness(false);
+  assert.equal(globalThis.__kanbanListLoads,0,'opening Board should not walk folders');
+  const pages=()=>h.content.descendants().filter(el=>el.attr['data-kanban-page']&&!el.hidden).map(el=>el.attr['data-kanban-page']);
+  assert.deepEqual(pages(),['board']);
+  assert.equal(h.content.byAttr('data-kanban-filter','onlyLocal'),undefined);
+  const rows=h.content.querySelectorAll('[data-kanban-setting]');
+  assert.equal(rows.length,new Set(rows.map(el=>el.dataset.kanbanSetting)).size);
+  h.open('dates');
+  h.win.search.change('Save preset list');
+  assert.deepEqual(pages(),['templates']);
+  for (const name of ['Presets','Save preset list']) {
+    assert.ok(!h.rows.find(row=>row.name===name).settingEl.closest('[hidden]'));
+  }
+  h.win.search.change('metadata-keys');
+  assert.deepEqual(pages(),['cards']);
+  h.win.search.change('no matching settings xxx');
+  assert.deepEqual(pages(),[]);
+  assert.match(h.content.querySelector('.settings-search-notice').textContent,/No matching settings/);
+  h.content.querySelector('.settings-clear').click();
+  assert.deepEqual(pages(),['dates']);
+  assert.equal(h.win.focused,h.win.search.inputEl);
+  h.open('templates');h.open('board');h.open('templates');
+  assert.equal(globalThis.__kanbanListLoads,1);
+  assert.equal(h.content.querySelectorAll('[data-kanban-setting]').length,rows.length);
+  await h.flush();
+  assert.equal(h.output(),undefined);
+});
+
+test('filter respects explicit false and zero and updates after reverting an ordinary control',async()=>{
+  const h=harness(true,{'show-add-list':true},{'show-add-list':false,'max-archive-size':0});
+  const visible=()=>h.content.querySelectorAll('[data-kanban-setting]').filter(el=>!el.closest('[hidden]')).map(el=>el.dataset.kanbanSetting);
+  h.content.byAttr('data-kanban-filter','onlyLocal').click();
+  assert.deepEqual(visible(),['show-add-list','max-archive-size']);
+  const row=h.rows.find(row=>row.settingEl.dataset.kanbanSetting==='show-add-list');
+  assert.equal(row.controls[0].value,false);
+  row.controls[1].click();
+  assert.equal(row.controls[0].value,true);
+  assert.equal(row.settingEl.dataset.kanbanSource,'inherited');
+  assert.deepEqual(visible(),['max-archive-size']);
+  h.content.byAttr('data-kanban-filter','wipOnly').click();
+  h.content.byAttr('data-kanban-filter','completedOnly').click();
+  assert.deepEqual(visible(),['max-archive-size']);
+  h.content.querySelector('.settings-clear').click();
+  assert.ok(visible().includes('show-add-list'));
+  await h.flush();
+  assert.deepEqual(h.output(),{'max-archive-size':0});
+});
+
+test('invalid input keeps the saved archive limit, zero stays explicit, and reset restores inheritance',async()=>{
+  const h=harness(true,{'max-archive-size':4},{'max-archive-size':9});
+  const [text,reset]=h.rows.find(row=>row.settingEl.dataset.kanbanSetting==='max-archive-size').controls;
+  for(const raw of ['-','-2','1.5','x']){
+    text.change(raw);
+    assert.equal(h.manager.settings['max-archive-size'],9);
+    assert.equal(text.inputEl.attr['aria-invalid'],'true');
+  }
+  await h.flush();
+  assert.equal(h.output(),undefined);
+  text.change('0');
+  await h.flush();
+  assert.equal(h.output()['max-archive-size'],0);
+  assert.equal(text.inputEl.attr['aria-invalid'],'false');
+  reset.click();
+  await h.flush();
+  assert.deepEqual(h.output(),{});
+  assert.equal(text.value,'');
+});
+
+test('inherited paths and all subtask switches refresh without extra board writes',async()=>{
+  const h=harness(true,{'kanban-data-folder':'Shared','subtask-display':{indicator:true}},
+    {'kanban-data-folder':'Board','subtask-display':{subtaskText:true}});
+  const inputs=key=>h.rows.find(row=>row.settingEl.dataset.kanbanSetting===key).controls;
+  const path=inputs('kanban-data-folder');
+  path.at(-1).click();
+  assert.equal(path[0].value,'Shared');
+  const toggles=inputs('subtask-display');
+  toggles.at(-1).click();
+  assert.deepEqual(toggles.slice(0,4).map(c=>c.value),[true,false,false,false]);
+  await h.flush();
+  assert.deepEqual(h.output(),{});
 });

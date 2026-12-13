@@ -20,6 +20,9 @@ import { getTasksPluginSettings } from '../../parsers/helpers/inlineMetadata';
 import { removeBlockId } from '../../parsers/helpers/parser';
 import { BoardNoteDraftList, BoardNoteEditor } from './BoardNoteEditor';
 import { DiscussionSummarySave } from './DiscussionSummarySave';
+import { CardTaskContext } from './CardTaskContext';
+import type { SummaryDestination } from './DiscussionSummarySave';
+import { meetingTaskText, nextStepMarkdown } from './meetingActions';
 import type { BoardNoteConflict, BoardNoteDraft, BoardNoteDraftSummary, BoardNoteFileChoice, BoardNoteStatus } from './BoardNoteEditor';
 import {
   createWorkspaceNoteDraftKey,
@@ -33,6 +36,7 @@ import type { WorkspaceNoteDraftRecord } from './workspaceNoteDrafts';
 import { flushWorkspaceNoteAutosave, scheduleWorkspaceNoteAutosave } from './workspaceNoteAutosave';
 import { MarkdownRenderer } from '../MarkdownRenderer/MarkdownRenderer';
 import { KanbanContext } from '../context';
+import { Icon } from '../Icon/Icon';
 import { DEFAULT_SUBTASK_DISPLAY, renderSubtaskMarkdown } from '../Item/subtasks';
 import type { Item } from '../types';
 import {
@@ -340,6 +344,9 @@ export function BoardWorkspace({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const summaryTextRef = useRef<HTMLTextAreaElement>(null);
   const summaryMarkdownDetailsRef = useRef<HTMLDetailsElement>(null);
+  const summarySection = useRef<HTMLElement>(null);
+  const summaryDestination = useMemo<SummaryDestination>(() => ({}), [boardFile, workspace.isOpen]);
+  const summaryReturn = useRef<{ board: TFile; itemId: string; top: number } | null>(null);
   const [summarySelectionMessage, setSummarySelectionMessage] = useState('');
   const [workspaceNoteDraftRevision, setWorkspaceNoteDraftRevision] = useState(0);
   const [workspaceNoteSelections, setWorkspaceNoteSelections] = useState<Record<string, TFile | undefined>>({});
@@ -638,9 +645,40 @@ export function BoardWorkspace({
     lastViewRef.current = workspace.view;
 
     const pane = paneRef.current;
+    if (!workspace.isOpen || workspace.view === 'details' || summaryReturn.current?.board !== boardFile) {
+      summaryReturn.current = null;
+    }
     if (!pane || (!opened && !switchedView && (!selectedAnotherItem || pane.contains(pane.ownerDocument.activeElement)))) return;
-    pane.ownerDocument.defaultView?.requestAnimationFrame(() => headingRef.current?.focus({ preventScroll: true }));
-  }, [workspace.activeItemId, workspace.isOpen, workspace.view]);
+    const win = pane.ownerDocument.defaultView;
+    const frame = win?.requestAnimationFrame(() => {
+      const resume = summaryReturn.current;
+      if (resume && workspace.view === 'discussion') {
+        const fields = Array.from(pane.querySelectorAll<HTMLTextAreaElement>('textarea[data-agenda-field]'));
+        const target = fields.find((field) => !field.value.trim()) ?? fields[0] ??
+          pane.querySelector<HTMLElement>('[data-agenda-topic-id]');
+        if (target) {
+          target.focus();
+          target.scrollIntoView?.({ block: 'nearest' });
+          return;
+        }
+      }
+      if (resume && workspace.view === 'summary' && summarySection.current) {
+        const section = summarySection.current;
+        summaryReturn.current = null;
+        const buttons = section.querySelectorAll<HTMLButtonElement>('[data-workspace-action="edit-topic"]');
+        const button = Array.from(buttons).find((candidate) => candidate.dataset.cardId === resume.itemId);
+        if (button) {
+          section.scrollTop = resume.top;
+          button.focus({ preventScroll: true });
+          button.scrollIntoView?.({ block: 'nearest' });
+          return;
+        }
+      }
+      const activeTab = pane.querySelector<HTMLButtonElement>('.kanban-plugin__workspace-tabs [aria-pressed="true"]');
+      (activeTab ?? headingRef.current)?.focus({ preventScroll: true });
+    });
+    return () => { if (frame !== undefined) win?.cancelAnimationFrame(frame); };
+  }, [boardFile, workspace.activeItemId, workspace.isOpen, workspace.view]);
 
   useLayoutEffect(() => {
     if (!activeItem) return undefined;
@@ -1184,6 +1222,19 @@ export function BoardWorkspace({
   const detailItemIsInAgenda = activeItem
     ? workspace.agenda.some((entry) => entry.itemId === activeItem.id)
     : false;
+  const cardSubtasks = activeItem ? getCardSubtasks(activeItem).length : 0;
+  const noteFirst = !!selectedWorkspaceNote && !!activeTitle &&
+    (cardSubtasks > 0 || activeTitle.description.length > 180 || activeTitle.description.split('\n').length > 2);
+  const cardContext = activeItem && activeTitle && (
+    <>
+      {activeTitle.description && (
+        <div className="kanban-plugin__workspace-description">
+          <MarkdownRenderer markdownString={activeTitle.description} />
+        </div>
+      )}
+      <Subtasks item={activeItem} doneSymbols={doneSymbols} cancelledSymbols={cancelledSymbols} />
+    </>
+  );
 
   return (
     <aside
@@ -1204,14 +1255,14 @@ export function BoardWorkspace({
       }}
     >
       <header className="kanban-plugin__workspace-header">
-        <div className="kanban-plugin__workspace-header-main">
-          <h2 id={headingId} ref={headingRef} tabIndex={-1} className="kanban-plugin__workspace-heading">
-            {workspaceTitle}
-          </h2>
-          <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="return-to-board" onClick={returnToBoard}>
-            <span aria-hidden="true">← </span>{text('Return to board')}
-          </button>
-        </div>
+        <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="return-to-board" onClick={returnToBoard}>
+          <span aria-hidden="true"><Icon name="lucide-arrow-left" /></span>{text('Return to board')}
+        </button>
+        <h2 id={headingId} ref={headingRef} tabIndex={-1}
+          className={classcat(['kanban-plugin__workspace-heading',
+            !workspace.detailsOnly && workspace.view !== 'summary' && 'kanban-plugin__workspace-sr-heading'])}>
+          {workspaceTitle}
+        </h2>
         {!workspace.detailsOnly && <div className="kanban-plugin__workspace-tabs" role="group" aria-label={text('Board workspace')}>
           <button
             type="button"
@@ -1220,16 +1271,17 @@ export function BoardWorkspace({
             data-workspace-action="show-details"
             onClick={() => workspace.openDetails()}
           >
-            {text('Board and details')}
+            {text('Card')}
           </button>
           <button
             type="button"
             aria-pressed={workspace.view === 'discussion'}
             className={classcat({ 'is-active': workspace.view === 'discussion' })}
-            data-workspace-action="show-discussion"
-            onClick={() => workspace.openDiscussion()}
+            data-workspace-action={workspace.view === 'summary' ? 'back-to-discussion' : 'show-discussion'}
+            onClick={() => workspace.view === 'summary' ? workspace.backToDiscussion() : workspace.openDiscussion()}
           >
-            {text('Discussion')} <span className="kanban-plugin__workspace-count">{workspace.agendaCount}</span>
+            {workspace.view === 'summary' && <span aria-hidden="true"><Icon name="lucide-arrow-left" /></span>}
+            {text('Discussion')}{workspace.agendaCount > 0 && <span className="kanban-plugin__workspace-count">{workspace.agendaCount}</span>}
           </button>
         </div>}
       </header>
@@ -1240,18 +1292,14 @@ export function BoardWorkspace({
             <article className="kanban-plugin__workspace-details" aria-labelledby={cardTitleId} data-workspace-detail-item={activeItem.id}>
               <div className="kanban-plugin__workspace-detail-topline">
                 <p className="kanban-plugin__workspace-eyebrow">
-                  {activeEntry.laneTitle} · Tasks: {describeTaskStatus(getTaskStatusLabel(activeItem, topicTaskStatusSettings))}
+                  {activeEntry.laneTitle} · {describeTaskStatus(getTaskStatusLabel(activeItem, topicTaskStatusSettings))}
                 </p>
               </div>
 
               <div id={cardTitleId} className="kanban-plugin__workspace-card-title">
                 <MarkdownRenderer markdownString={activeTitle.title} />
               </div>
-              {activeTitle.description && (
-                <div className="kanban-plugin__workspace-description">
-                  <MarkdownRenderer markdownString={activeTitle.description} />
-                </div>
-              )}
+
 
               {getCardDateFields(activeItem).length > 0 && (
                 <dl className="kanban-plugin__workspace-dates">
@@ -1272,18 +1320,31 @@ export function BoardWorkspace({
                 </p>
               )}
 
-              <Subtasks item={activeItem} doneSymbols={doneSymbols} cancelledSymbols={cancelledSymbols} />
+              {noteFirst ? (
+                <details className="kanban-plugin__workspace-card-context" key={activeItem.id}>
+                  <summary>{text('Card details')}{cardSubtasks > 0 && (
+                    <small>{withCount(text('Subtasks: {count}'), { count: cardSubtasks })}</small>
+                  )}</summary>
+                  {cardContext}
+                </details>
+              ) : cardContext}
+
+              <CardTaskContext
+                key={JSON.stringify([boardFile.path, activeItem.id, activeItem.data.checkChar, activeItem.data.titleRaw.split('\n', 1)[0], activeItem.data.blockId])}
+                app={app} path={boardFile.path} item={activeItem}
+              />
 
               <div className="kanban-plugin__workspace-actions">
                 <button
                   type="button"
-                  className="kanban-plugin__workspace-primary"
+                  className="kanban-plugin__workspace-agenda-toggle"
                   data-workspace-action={detailItemIsInAgenda ? 'remove-agenda' : 'add-agenda'}
                   aria-pressed={detailItemIsInAgenda}
                   onClick={() => detailItemIsInAgenda
                     ? workspace.removeFromAgenda(activeItem.id)
                     : addCurrentToAgenda()}
                 >
+                  <span aria-hidden="true"><Icon name={detailItemIsInAgenda ? 'lucide-check' : 'lucide-plus'} /></span>
                   {detailItemIsInAgenda ? text('Remove from agenda') : text('Add to agenda')}
                 </button>
                 {detailItemIsInAgenda && workspace.enabled && (
@@ -1292,7 +1353,7 @@ export function BoardWorkspace({
                     data-workspace-action="discuss-added-card"
                     onClick={() => workspace.openDiscussion(activeItem.id)}
                   >
-                    {text('Go to discussion')}
+                    {text('Go to discussion')}<span aria-hidden="true"><Icon name="lucide-arrow-right" /></span>
                   </button>
                 )}
                 {activeCapturedContext?.returnToNote && (
@@ -1317,6 +1378,7 @@ export function BoardWorkspace({
 
               <BoardNoteEditor
                 key={activeItem.id}
+                editorId={view.id + '-workspace-note'}
                 files={workspaceNoteFiles}
                 selectedPath={selectedWorkspaceNote?.path || ''}
                 draft={activeWorkspaceNoteDraft}
@@ -1399,16 +1461,13 @@ export function BoardWorkspace({
           onReturnToCard={returnToCard}
           onSelectCardsOnBoard={onSelectCardsOnBoard}
           onOpenSummary={openSummary}
+          fromSummary={summaryReturn.current?.board === boardFile}
         />
       )}
 
       {workspace.view === 'summary' && (
-        <section className="kanban-plugin__workspace-summary" aria-labelledby={headingId}>
-          <div className="kanban-plugin__workspace-summary-head">
-            <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="back-to-discussion" onClick={workspace.backToDiscussion}>
-              ← {text('Discussion')}
-            </button>
-          </div>
+        <section ref={summarySection} className="kanban-plugin__workspace-summary" aria-labelledby={headingId}>
+
           {hasSummaryTopics ? (
             <>
               {(summaryLinksPending || workspace.hideDrafts) && (
@@ -1419,24 +1478,21 @@ export function BoardWorkspace({
                 </p>
               )}
               <DiscussionSummarySave
+                key={boardFile.path}
+                destination={summaryDestination}
                 app={app}
                 board={boardFile}
                 summary={summary}
                 linkedNotes={[...summaryNoteTargets.values()]}
                 disabled={summaryLinksPending}
-              />
-              <div className="kanban-plugin__workspace-actions">
-                <button
-                  type="button"
-                  className="kanban-plugin__workspace-quiet"
-                  data-workspace-action="copy-markdown"
-                  disabled={summaryLinksPending}
-                  onClick={() => { void copyMeetingSummary(); }}
-                >
-                  {text('Copy Markdown')}
+              >
+                <button type="button" className="kanban-plugin__workspace-quiet"
+                  data-workspace-action="copy-markdown" disabled={summaryLinksPending}
+                  onClick={() => { void copyMeetingSummary(); }}>
+                  <span aria-hidden="true"><Icon name="lucide-copy" /></span>{text('Copy Markdown')}
                 </button>
-                <span className="kanban-plugin__workspace-live" aria-live="polite">{summarySelectionMessage}</span>
-              </div>
+              </DiscussionSummarySave>
+              <span className="kanban-plugin__workspace-live" aria-live="polite">{summarySelectionMessage}</span>
             </>
           ) : (
             <p className="kanban-plugin__workspace-empty" data-workspace-empty-summary role="status">
@@ -1449,7 +1505,17 @@ export function BoardWorkspace({
                 <li key={entry.itemId} data-workspace-summary-entry data-card-id={entry.itemId}>
                   <div className="kanban-plugin__workspace-summary-entry-head">
                     <h3 data-summary-topic-title dir="auto">{entry.title}</h3>
-                    <span className="kanban-plugin__workspace-summary-status">{describeStatus(entry.status)}</span>
+                    <span className="kanban-plugin__workspace-summary-status">
+                      {entry.status === 'pending' ? text('Not discussed') : describeStatus(entry.status)}
+                    </span>
+                    <button type="button" className="kanban-plugin__workspace-quiet"
+                      data-workspace-action="edit-topic" data-card-id={entry.itemId}
+                      aria-label={text('Edit topic') + ' · ' + entry.title}
+                      onClick={() => {
+                        summaryReturn.current = { board: boardFile, itemId: entry.itemId, top: summarySection.current?.scrollTop ?? 0 };
+                        workspace.setTopic(entry.itemId);
+                      }}
+                    ><span aria-hidden="true"><Icon name="lucide-pencil" /></span>{text('Edit')}</button>
                   </div>
                   {entry.sourceLink ? (
                     <div className="kanban-plugin__workspace-summary-source">
@@ -1467,7 +1533,20 @@ export function BoardWorkspace({
                   {entry.nextStep && (
                     <div className="kanban-plugin__workspace-summary-draft">
                       <strong>{text('Next step')}</strong>
-                      <p dir="auto">{entry.nextStep}</p>
+                      {entry.nextStepAsTask && meetingTaskText(entry.nextStep)
+                        ? <code dir="auto" data-summary-task-preview>{nextStepMarkdown(entry.nextStep, '', true).trim()}</code>
+                        : <p dir="auto">{entry.nextStep}</p>}
+                      {meetingTaskText(entry.nextStep) && (
+                        <label className="kanban-plugin__workspace-summary-task">
+                          <input type="checkbox" checked={!!entry.nextStepAsTask}
+                            aria-label={text('Save as a task in the summary') + ' · ' + entry.title}
+                            onChange={(event) => {
+                              setSummarySelectionMessage('');
+                              workspace.setNextStepAsTask(entry.itemId, event.currentTarget.checked);
+                            }} />
+                          {text('Save as a task in the summary')}
+                        </label>
+                      )}
                     </div>
                   )}
                 </li>
@@ -1765,6 +1844,7 @@ interface DiscussionViewProps {
   onReturnToCard(itemId: string | null): void;
   onSelectCardsOnBoard(): void;
   onOpenSummary(): void;
+  fromSummary: boolean;
 }
 
 function DiscussionView({
@@ -1784,14 +1864,46 @@ function DiscussionView({
   onReturnToCard,
   onSelectCardsOnBoard,
   onOpenSummary,
+  fromSummary,
 }: DiscussionViewProps) {
   const { view } = useContext(KanbanContext);
   const topicTitleId = view.id + '-workspace-topic-title';
   const [agendaVisible, setAgendaVisible] = useState(true);
   const topicPanelRef = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!agendaVisible) topicPanelRef.current?.focus();
-  }, [agendaVisible]);
+  const agendaRef = useRef<HTMLElement>(null);
+  const agendaId = view.id + '-workspace-agenda';
+  const restoreRow = useRef<number | 'selected' | null>(null);
+  const focusTopic = useRef(false);
+
+  useLayoutEffect(() => {
+    if (restoreRow.current !== null) {
+      const row = restoreRow.current;
+      restoreRow.current = null;
+      const rows = agendaRef.current?.querySelectorAll<HTMLButtonElement>('[data-workspace-action="select-agenda-item"]');
+      const target = row === 'selected'
+        ? agendaRef.current?.querySelector<HTMLButtonElement>('[aria-current="step"]')
+        : rows?.[Math.min(row, rows.length - 1)];
+      (target ?? topicPanelRef.current?.querySelector<HTMLButtonElement>('[data-workspace-action="select-cards-on-board"]'))
+        ?.focus();
+    }
+    if (!focusTopic.current) return;
+    focusTopic.current = false;
+    const panel = topicPanelRef.current;
+    const content = panel?.querySelector<HTMLElement>('.kanban-plugin__workspace-topic-content');
+    if (content) content.scrollTop = 0;
+    panel?.focus({ preventScroll: true });
+    panel?.scrollIntoView?.({ block: 'nearest' });
+  }, [agendaVisible, topic?.itemId, workspace.agendaCount]);
+
+  const goToTopic = (id: string) => {
+    if (id === topic?.itemId && !agendaVisible) {
+      topicPanelRef.current?.focus();
+      return;
+    }
+    focusTopic.current = true;
+    setAgendaVisible(false);
+    workspace.setTopic(id);
+  };
   const taskStatusSettings = {
     coreStatuses: [...doneSymbols, ...cancelledSymbols].map((symbol) => ({
       symbol,
@@ -1802,7 +1914,8 @@ function DiscussionView({
   return (
     <div className="kanban-plugin__workspace-discussion">
       {topic && <div className="kanban-plugin__workspace-session-bar">
-        <div>
+        <div className="kanban-plugin__workspace-progress">
+          <progress aria-label={text('Agenda')} value={workspace.discussedCount} max={workspace.agendaCount} />
           <strong>{withCount(text('Discussed {count} of {total}'), {
             count: workspace.discussedCount,
             total: workspace.agendaCount,
@@ -1814,20 +1927,21 @@ function DiscussionView({
           )}
         </div>
         <div className="kanban-plugin__workspace-session-actions">
-          <button type="button" className="kanban-plugin__workspace-quiet" onClick={workspace.toggleHideDrafts}>
+          <button type="button" className="kanban-plugin__workspace-quiet" aria-pressed={workspace.hideDrafts} onClick={workspace.toggleHideDrafts}>
             {workspace.hideDrafts ? text('Show drafts') : text('Hide drafts')}
           </button>
-          <button type="button" className="kanban-plugin__workspace-primary" data-workspace-action="open-summary" onClick={onOpenSummary}>
-            {text('Meeting summary')}
+          <button type="button" className="kanban-plugin__workspace-summary-link" data-workspace-action="open-summary" onClick={onOpenSummary}>
+            <span aria-hidden="true"><Icon name="lucide-file-text" /></span>
+            {text(fromSummary ? 'Return to summary' : 'Summary')}
           </button>
         </div>
         <p className="kanban-plugin__workspace-hint kanban-plugin__workspace-session-hint" data-workspace-hint="session-lifetime" role="note">
-          {text('Agenda and discussion fields last only while this board tab is open. Save the meeting summary to a note or copy it.')}
+          {text('Saved until this tab closes. Save the summary to keep it.')}
         </p>
       </div>}
 
       <div className={classcat(['kanban-plugin__workspace-discussion-grid', !topic && 'is-empty'])}>
-        {topic && <section className={classcat([
+        {topic && <section ref={agendaRef} id={agendaId} className={classcat([
           'kanban-plugin__workspace-agenda',
           !agendaVisible && 'is-hidden-narrow',
         ])} aria-label={text('Agenda')}>
@@ -1859,9 +1973,17 @@ function DiscussionView({
                           position: index + 1,
                           total: workspace.agendaCount,
                         }) + `: ${entry.title}`}
-                        onClick={() => {
-                          workspace.setTopic(entry.itemId);
-                          setAgendaVisible(false);
+                        onClick={() => goToTopic(entry.itemId)}
+                        onKeyDown={(event) => {
+                          if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+                              !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+                          const rows = agendaRef.current?.querySelectorAll<HTMLButtonElement>('[data-workspace-action="select-agenda-item"]');
+                          if (!rows?.length) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
+                            : index + (event.key === 'ArrowUp' ? -1 : 1);
+                          rows[Math.max(0, Math.min(next, rows.length - 1))]?.focus();
                         }}
                       >
                         <span className="kanban-plugin__workspace-agenda-number">{index + 1}</span>
@@ -1889,14 +2011,14 @@ function DiscussionView({
                             aria-label={`${text('Move up')}: ${entry.title}`}
                             disabled={index === 0}
                             onClick={() => workspace.moveAgenda(entry.itemId, -1)}
-                          >↑</button>
+                          ><span aria-hidden="true"><Icon name="lucide-chevron-up" /></span></button>
                           <button
                             type="button"
                             data-workspace-action="move-agenda-down"
                             aria-label={`${text('Move down')}: ${entry.title}`}
                             disabled={index === workspace.agenda.length - 1}
                             onClick={() => workspace.moveAgenda(entry.itemId, 1)}
-                          >↓</button>
+                          ><span aria-hidden="true"><Icon name="lucide-chevron-down" /></span></button>
                         </div>
                       )}
                       <button
@@ -1905,8 +2027,11 @@ function DiscussionView({
                         data-workspace-action="remove-agenda-item"
                         aria-label={`${text('Remove from agenda')}: ${entry.title}`}
                         title={text('Remove from agenda')}
-                        onClick={() => workspace.removeFromAgenda(entry.itemId)}
-                      >×</button>
+                        onClick={() => {
+                          restoreRow.current = index;
+                          workspace.removeFromAgenda(entry.itemId);
+                        }}
+                      ><span aria-hidden="true"><Icon name="lucide-x" /></span></button>
                     </div>
                   </li>
                 );
@@ -1926,18 +2051,24 @@ function DiscussionView({
             <button
               type="button"
               className="kanban-plugin__workspace-quiet kanban-plugin__workspace-agenda-back"
-              onClick={() => setAgendaVisible((visible) => !visible)}
+              aria-controls={agendaId}
+              aria-expanded={agendaVisible}
+              onClick={() => {
+                if (agendaVisible) focusTopic.current = true;
+                else restoreRow.current = 'selected';
+                setAgendaVisible(!agendaVisible);
+              }}
             >
-              ← {text(agendaVisible ? 'Hide agenda' : 'Agenda')}
+              <span aria-hidden="true"><Icon name="lucide-list" /></span>{text(agendaVisible ? 'Hide agenda' : 'Agenda')}
             </button>
-            <p className="kanban-plugin__workspace-eyebrow">
+            <p className="kanban-plugin__workspace-eyebrow" aria-live="polite" aria-atomic="true">
               {withCount(text('Agenda item {position} of {total}'), {
                 position: topicPosition,
                 total: workspace.agendaCount,
               })} · {describeStatus(topic.status)}
             </p>
             {topicItem && <button type="button" className="kanban-plugin__workspace-quiet" data-workspace-action="return-topic-to-board" onClick={() => onReturnToCard(topic.itemId)}>
-              ▥ {text('On the board')}
+              <span aria-hidden="true"><Icon name="lucide-columns-3" /></span>{text('On the board')}
             </button>}
           </div>}
 
@@ -1948,7 +2079,7 @@ function DiscussionView({
                   <>
                     <h3 id={topicTitleId}>{topicTitle.title || topic.title}</h3>
                     <p className="kanban-plugin__workspace-eyebrow">
-                      {topicEntry.laneTitle} · Tasks: {describeTaskStatus(getTaskStatusLabel(topicItem, taskStatusSettings))}
+                      {topicEntry.laneTitle} · {describeTaskStatus(getTaskStatusLabel(topicItem, taskStatusSettings))}
                     </p>
                     {topicTitle.description && (
                       <div className="kanban-plugin__workspace-description">
@@ -1980,6 +2111,9 @@ function DiscussionView({
                   </div>
                 )}
 
+                {workspace.hideDrafts && fromSummary && <p className="kanban-plugin__workspace-hint" role="status">
+                  {text('Show drafts to edit this topic.')}
+                </p>}
                 {!workspace.hideDrafts && (
                   <div className="kanban-plugin__workspace-notes">
                     <p className="kanban-plugin__workspace-hint">{text('Decision and next step are included in the meeting summary.')}</p>
@@ -2013,17 +2147,18 @@ function DiscussionView({
                     type="button"
                     data-workspace-action="previous-topic"
                     disabled={!previousTopicId}
-                    onClick={() => previousTopicId && workspace.setTopic(previousTopicId)}
+                    onClick={() => previousTopicId && goToTopic(previousTopicId)}
                   >
-                    ← {text('Previous')}
+                    <span aria-hidden="true"><Icon name="lucide-arrow-left" /></span>{text('Previous')}
                   </button>
                   {nextTopicId ? (
                     <button
                       type="button"
                       data-workspace-action="next-topic"
-                      onClick={() => workspace.setTopic(nextTopicId)}
+                      className="kanban-plugin__workspace-primary"
+                      onClick={() => goToTopic(nextTopicId)}
                     >
-                      {text('Next')} →
+                      {text('Next')}<span aria-hidden="true"><Icon name="lucide-arrow-right" /></span>
                     </button>
                   ) : (
                     <button
@@ -2032,7 +2167,7 @@ function DiscussionView({
                       data-workspace-action="footer-open-summary"
                       onClick={onOpenSummary}
                     >
-                      {text('Meeting summary')}
+                      {text(fromSummary ? 'Return to summary' : 'Meeting summary')}
                     </button>
                   )}
                 </div>
@@ -2048,12 +2183,12 @@ function DiscussionView({
                   </button>
                   <button
                     type="button"
-                    className="kanban-plugin__workspace-primary"
+                    className={classcat({ 'is-active': topic.status === 'discussed' })}
                     data-agenda-status="discussed"
                     aria-pressed={topic.status === 'discussed'}
                     onClick={() => workspace.setAgendaStatus(topic.itemId, topic.status === 'discussed' ? 'pending' : 'discussed')}
                   >
-                    {text('Discussed')}
+                    <span aria-hidden="true"><Icon name="lucide-check" /></span>{text('Discussed')}
                   </button>
                 </div>
               </footer>

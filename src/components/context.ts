@@ -4,6 +4,7 @@ import { StateManager } from 'src/StateManager';
 import { IntersectionObserverHandler } from 'src/dnd/managers/ScrollManager';
 import { CardFilterState } from 'src/helpers/cardFilters';
 import { ResolvedNamedCardView } from 'src/helpers/namedCardViews';
+import type { SourceTask } from '../features/taskBindingSource';
 
 import { BoardModifiers } from '../helpers/boardModifiers';
 import { Item, Lane, LaneSort } from './types';
@@ -41,6 +42,8 @@ export const BulkCardSelectionContext = createContext<BulkCardSelectionContextPr
  * и текст карточек не меняются.
  */
 export interface CardFilterContextProps {
+  /** Live source for linked cards. Keep the serialised board item untouched. */
+  boundRow?: (item: Item) => SourceTask | null | undefined;
   filter: CardFilterState;
   filterIsActive: boolean;
   isActive: boolean;

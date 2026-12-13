@@ -1,11 +1,47 @@
 import update from 'immutability-helper';
-import { useContext } from 'preact/compat';
+import { useContext, useMemo } from 'preact/compat';
 import { Path } from 'src/dnd/types';
 import { t } from 'src/lang/helpers';
 
 import { KanbanContext } from '../context';
-import { c } from '../helpers';
+import { c, generateInstanceId } from '../helpers';
 import { EditState, Lane, isEditing } from '../types';
+
+export function LaneCompletionToggle({
+  checked,
+  onToggle,
+}: {
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  const hintId = useMemo(() => c('lane-completion-' + generateInstanceId()), []);
+  const label = t('Mark cards in this list as complete');
+  return (
+    <div
+      className={`${c('checkbox-wrapper')} ${c('lane-completion')}`}
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={label}
+      aria-describedby={hintId}
+      tabIndex={0}
+      onClick={onToggle}
+      onKeyDown={(e) => {
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          if (!e.repeat) onToggle();
+        }
+      }}
+    >
+      <div className={c('checkbox-label')}>
+        {label}
+        <span id={hintId} className={c('lane-completion-hint')}>
+          {t('Archiving completed cards includes every card in this column, even unchecked cards.')}
+        </span>
+      </div>
+      <span className={`checkbox-container ${checked ? 'is-enabled' : ''}`} aria-hidden="true" />
+    </div>
+  );
+}
 
 export interface LaneSettingsProps {
   lane: Lane;
@@ -28,23 +64,10 @@ export function LaneSettings({ lane, lanePath, editState }: LaneSettingsProps) {
 
   return (
     <div className={c('lane-setting-wrapper')}>
-      <div className={c('checkbox-wrapper')}>
-        <div className={c('checkbox-label')}>{t('Mark cards in this list as complete')}</div>
-        <div
-          role="checkbox"
-          aria-checked={lane.data.shouldMarkItemsComplete}
-          aria-label={t('Mark cards in this list as complete')}
-          tabIndex={0}
-          onClick={toggleShouldMarkItemsComplete}
-          onKeyDown={(e) => {
-            if (e.key === ' ' || e.key === 'Enter') {
-              e.preventDefault();
-              toggleShouldMarkItemsComplete();
-            }
-          }}
-          className={`checkbox-container ${lane.data.shouldMarkItemsComplete ? 'is-enabled' : ''}`}
-        />
-      </div>
+      <LaneCompletionToggle
+        checked={!!lane.data.shouldMarkItemsComplete}
+        onToggle={toggleShouldMarkItemsComplete}
+      />
     </div>
   );
 }

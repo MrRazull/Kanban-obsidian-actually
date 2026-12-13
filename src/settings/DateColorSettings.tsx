@@ -11,6 +11,7 @@ import { t } from '../lang/helpers';
 import { ColorPickerInput } from './TagColorSettings';
 
 interface ItemProps {
+  index: number;
   dateColorKey: DateColor;
   deleteKey: () => void;
   updateKey: (newKey: DateColor) => void;
@@ -20,6 +21,7 @@ interface ItemProps {
 }
 
 function Item({
+  index,
   dateColorKey,
   deleteKey,
   updateKey,
@@ -44,6 +46,7 @@ function Item({
             <div className={c('date-color-config')}>
               <select
                 className="dropdown"
+                aria-label={t('Date is')}
                 defaultValue={defaultSelectorValue}
                 onChange={(e) => {
                   const clone = {
@@ -77,6 +80,7 @@ function Item({
                 <>
                   <input
                     type="number"
+                    aria-label={t('Interval')}
                     value={dateColorKey.distance}
                     onChange={(e) => {
                       updateKey({
@@ -87,6 +91,7 @@ function Item({
                   />
                   <select
                     className="dropdown"
+                    aria-label={t('Time unit')}
                     defaultValue={dateColorKey.unit}
                     onChange={(e) => {
                       updateKey({
@@ -95,13 +100,14 @@ function Item({
                       });
                     }}
                   >
-                    <option value="hours">Hours</option>
-                    <option value="days">Days</option>
-                    <option value="weeks">Weeks</option>
-                    <option value="months">Months</option>
+                    <option value="hours">{t('Hours')}</option>
+                    <option value="days">{t('Days')}</option>
+                    <option value="weeks">{t('Weeks')}</option>
+                    <option value="months">{t('Months')}</option>
                   </select>
                   <select
                     className="dropdown"
+                    aria-label={t('Time direction')}
                     defaultValue={dateColorKey.direction}
                     onChange={(e) => {
                       updateKey({
@@ -121,6 +127,7 @@ function Item({
               <div>
                 <div className={c('setting-item-label')}>{t('Background color')}</div>
                 <ColorPickerInput
+                  label={t('Background color')}
                   color={dateColorKey.backgroundColor}
                   setColor={(color) => {
                     updateKey({
@@ -134,6 +141,7 @@ function Item({
               <div>
                 <div className={c('setting-item-label')}>{t('Text color')}</div>
                 <ColorPickerInput
+                  label={t('Text color')}
                   color={dateColorKey.color}
                   setColor={(color) => {
                     updateKey({
@@ -172,9 +180,14 @@ function Item({
           </div>
         </div>
         <div className={c('setting-button-wrapper')}>
-          <div className="clickable-icon" onClick={deleteKey} aria-label={t('Delete')}>
+          <button
+            type="button"
+            className={c('remove-rule')}
+            onClick={deleteKey}
+            aria-label={`${t('Remove date color rule')} · ${index + 1}`}
+          >
             <Icon name="lucide-trash-2" />
-          </div>
+          </button>
         </div>
       </div>
     </div>
@@ -268,6 +281,7 @@ function DateSettings({ dataKeys, onChange, getTimeFormat, getDateFormat }: Date
         {keys.map((key, index) => (
           <Item
             key={key.id}
+            index={index}
             dateColorKey={key.data}
             deleteKey={() => deleteKey(index)}
             updateKey={updateDateColor(index)}
@@ -277,7 +291,12 @@ function DateSettings({ dataKeys, onChange, getTimeFormat, getDateFormat }: Date
           />
         ))}
       </div>
-      <button className={c('add-tag-color-button')} aria-label={t('Add date color')} onClick={newKey}>
+      <button
+        type="button"
+        className={c('add-tag-color-button')}
+        aria-label={t('Add date color')}
+        onClick={newKey}
+      >
         {t('Add date color')}
       </button>
     </div>

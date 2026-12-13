@@ -470,7 +470,11 @@ export class NoteCaptureModal extends Modal {
     const sourceLabel = source.createEl('label', { cls: 'kanban-note-capture__source-toggle' });
     this.sourceInput = sourceLabel.createEl('input', { attr: { type: 'checkbox' } });
     this.sourceInput.checked = true;
-    sourceLabel.createSpan({ text: 'Связать с заметкой' });
+    sourceLabel.createSpan({ text: 'Добавить ссылку на заметку' });
+    source.createDiv({
+      cls: 'setting-item-description',
+      text: 'Создаётся отдельная карточка. Для общей задачи выберите в Tasks «Связать с доской».',
+    });
     this.sourceInput.addEventListener('change', () => this.refreshActions());
     const sourceSubpath = this.options.context.sourceSubpath?.replace(/^#/, '');
     const sourcePreview = source.createDiv({

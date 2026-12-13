@@ -18,6 +18,7 @@ import { getParentBodyElement } from '../dnd/util/getWindow';
 import { t } from '../lang/helpers';
 
 interface ItemProps {
+  index: number;
   defaultColors: { color: string; backgroundColor: string };
   deleteKey: () => void;
   tagColorKey: TagColor;
@@ -39,12 +40,13 @@ export function colorToRgbaString(color: string) {
 }
 
 export interface ColorPickerInputProps {
+  label: string;
   color?: string;
   setColor: (color: string) => void;
   defaultColor: string;
 }
 
-export function ColorPickerInput({ color, setColor, defaultColor }: ColorPickerInputProps) {
+export function ColorPickerInput({ label, color, setColor, defaultColor }: ColorPickerInputProps) {
   const [localRGB, setLocalRGB] = useState(color || defaultColor);
   const [localHEX, setLocalHEX] = useState(color || defaultColor);
   const [isPickerVisible, setIsPickerVisible] = useState(false);
@@ -83,6 +85,7 @@ export function ColorPickerInput({ color, setColor, defaultColor }: ColorPickerI
       )}
       <input
         type="text"
+        aria-label={label}
         value={localHEX}
         onChange={(e) => onChange((e.target as HTMLInputElement).value)}
         onFocus={() => {
@@ -93,7 +96,7 @@ export function ColorPickerInput({ color, setColor, defaultColor }: ColorPickerI
   );
 }
 
-function Item({ tagColorKey, deleteKey, updateKey, defaultColors }: ItemProps) {
+function Item({ index, tagColorKey, deleteKey, updateKey, defaultColors }: ItemProps) {
   return (
     <div className={c('setting-item-wrapper')}>
       <div className={c('setting-item')}>
@@ -103,6 +106,7 @@ function Item({ tagColorKey, deleteKey, updateKey, defaultColors }: ItemProps) {
               <div className={c('setting-item-label')}>{t('Tag')}</div>
               <input
                 type="text"
+                aria-label={t('Tag')}
                 placeholder="#tag"
                 value={tagColorKey.tagKey}
                 onChange={(e) => {
@@ -118,6 +122,7 @@ function Item({ tagColorKey, deleteKey, updateKey, defaultColors }: ItemProps) {
             <div>
               <div className={c('setting-item-label')}>{t('Background color')}</div>
               <ColorPickerInput
+                label={t('Background color')}
                 color={tagColorKey.backgroundColor}
                 setColor={(color) => {
                   updateKey(tagColorKey.tagKey, tagColorKey.color, color);
@@ -128,6 +133,7 @@ function Item({ tagColorKey, deleteKey, updateKey, defaultColors }: ItemProps) {
             <div>
               <div className={c('setting-item-label')}>{t('Text color')}</div>
               <ColorPickerInput
+                label={t('Text color')}
                 color={tagColorKey.color}
                 setColor={(color) => {
                   updateKey(tagColorKey.tagKey, color, tagColorKey.backgroundColor);
@@ -155,9 +161,14 @@ function Item({ tagColorKey, deleteKey, updateKey, defaultColors }: ItemProps) {
           </div>
         </div>
         <div className={c('setting-button-wrapper')}>
-          <div className="clickable-icon" onClick={deleteKey} aria-label={t('Delete')}>
+          <button
+            type="button"
+            className={c('remove-rule')}
+            onClick={deleteKey}
+            aria-label={`${t('Remove tag color rule')} · ${tagColorKey.tagKey || index + 1}`}
+          >
             <Icon name="lucide-trash-2" />
-          </div>
+          </button>
         </div>
       </div>
     </div>
@@ -257,6 +268,7 @@ function TagSettings({ dataKeys, onChange }: TagSettingsProps) {
         {keys.map((key, index) => (
           <Item
             key={key.id}
+            index={index}
             tagColorKey={key.data}
             deleteKey={() => deleteKey(index)}
             updateKey={updateTagColor(index)}
@@ -266,6 +278,7 @@ function TagSettings({ dataKeys, onChange }: TagSettingsProps) {
       </div>
       <button
         className={c('add-tag-color-button')}
+        type="button"
         aria-label={t('Add tag color')}
         onClick={() => {
           newKey();

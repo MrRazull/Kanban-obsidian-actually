@@ -17,7 +17,7 @@ import { getTaskStatusDone } from 'src/parsers/helpers/inlineMetadata';
 
 import { Items } from '../Item/Item';
 import { ItemForm } from '../Item/ItemForm';
-import { KanbanContext, SearchContext, SortContext } from '../context';
+import { CardFilterContext, KanbanContext, SearchContext, SortContext } from '../context';
 import { c, generateInstanceId } from '../helpers';
 import { DataTypes, EditState, EditingState, Item, Lane } from '../types';
 import { LaneHeader } from './LaneHeader';
@@ -55,6 +55,7 @@ function DraggableLaneRaw({
 
   const { stateManager, boardModifiers, view } = useContext(KanbanContext);
   const search = useContext(SearchContext);
+  const boundRow = useContext(CardFilterContext)?.boundRow;
 
   const boardView = view.useViewState(frontmatterKey);
   const path = useNestedEntityPath(laneIndex);
@@ -85,16 +86,23 @@ function DraggableLaneRaw({
   const swimlaneMode = activeSwimlaneMode ?? configuredSwimlaneMode;
   const swimlaneGroups = useMemo(
     () =>
-      groupCardsBySwimlane(lane.children, swimlaneMode, (item) => ({
-        titleRaw: item.data.titleRaw,
-        tags: item.data.metadata.tags,
-        dateISO: getCardDueDateISO(item.data.titleRaw, item.data.metadata.date
-          ? item.data.metadata.date.format('YYYY-MM-DD')
-          : null),
-      }), t),
-    [lane.children, swimlaneMode]
+      groupCardsBySwimlane(lane.children, swimlaneMode, (item) => {
+        const titleRaw = item.data.taskBinding ? boundRow?.(item)?.title ?? '' : item.data.titleRaw;
+        return {
+          titleRaw,
+          tags: item.data.taskBinding ? titleRaw.match(/#[\p{L}\p{M}\d_/-]+/gu) || [] : item.data.metadata.tags,
+          dateISO: getCardDueDateISO(titleRaw, item.data.metadata.date?.format('YYYY-MM-DD')),
+        };
+      }, t),
+    [lane.children, swimlaneMode, boundRow]
   );
-  const swimlaneItemIndices = useMemo(() => new Map(lane.children.map((item, index) => [item.id, index])), [lane.children]);
+  const hasSwimlaneGroups = swimlaneGroups.length > 0;
+  const swimlaneItemIndices = useMemo(() => {
+    if (!hasSwimlaneGroups) return undefined;
+    const indices = new Map<string, number>();
+    lane.children.forEach((item, index) => indices.set(item.id, index));
+    return indices;
+  }, [lane.children, hasSwimlaneGroups]);
 
   const toggleIsCollapsed = useCallback(() => {
     // Если лейн свёрнут фокус-режимом, «развернуть» = запомнить его в памяти
@@ -230,7 +238,7 @@ function DraggableLaneRaw({
                   ariaLabel={lane.data.title}
                 >
                   <SortableComponent onSortChange={setIsSorting} axis="vertical">
-                    {swimlaneGroups.length > 0 ? (
+                    {hasSwimlaneGroups ? (
                       swimlaneGroups.map((group) => (
                         <div className="kanban-w2-swimlane-group" key={group.key}>
                           <div className="kanban-w2-swimlane-header">{group.label}</div>

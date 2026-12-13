@@ -1,0 +1,327 @@
+// Shared controls for board, list and table. Preserve each board's chosen surfaces.
+.kanban-plugin .kanban-plugin__board-controls {
+  display: flex;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  container: kanban-tools / inline-size;
+  gap: 6px 12px;
+  max-height: 55%;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+
+  &[hidden], .kanban-plugin__view-settings[hidden] { display: none; }
+  .kanban-plugin__board-tools, .kanban-plugin__board-actions,
+  .kanban-plugin__card-filters, .kanban-w2-bulk-selection,
+  .kanban-plugin__view-settings, .kanban-plugin__search-wrapper {
+    display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    align-items: center;
+    gap: 5px;
+  }
+  .kanban-plugin__board-actions { margin-inline-start: auto; }
+  .kanban-plugin__board-actions[data-selecting] {
+    flex-basis: 100%;
+    align-items: start;
+    .kanban-w2-bulk-selection {
+      background: var(--background-secondary);
+      flex: 1 1 28rem;
+      padding: 7px;
+      border-radius: 8px;
+      font-size: var(--font-ui-small);
+      button:not(:disabled) { background-color: var(--background-primary); }
+      button:hover:not(:disabled) { background-color: var(--background-modifier-hover); }
+      .kanban-w2-bulk-lane-label { max-width: 100%; flex-wrap: wrap; }
+      .kanban-workflow-bulk-status-hint { flex-basis: 100%; }
+    }
+  }
+  .kanban-plugin__icon {
+    --icon-size: 16px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  button, select, input {
+    min-height: 32px;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    font: inherit;
+    font-size: var(--font-ui-small);
+    border-radius: 8px;
+    box-sizing: border-box;
+    box-shadow: none;
+    &:focus-visible {
+      outline: 2px solid var(--interactive-accent);
+      outline-offset: 1px;
+    }
+  }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    font-weight: var(--font-medium);
+    line-height: 1.25;
+    padding: 6px 10px;
+    border: 1px solid transparent;
+    white-space: normal;
+    cursor: pointer;
+    &:not(.mod-cta) {
+      background: transparent;
+      color: var(--text-normal);
+      &:hover:not(:disabled) { background: var(--background-modifier-hover); }
+      &:active:not(:disabled) { background: var(--background-modifier-active-hover); }
+      &:is([aria-expanded='true'], [data-custom='true']) {
+        color: var(--text-accent);
+        background-color: var(--background-modifier-active-hover);
+      }
+    }
+    &:disabled { cursor: default; opacity: .56; }
+    &.kanban-plugin__delete-view { color: var(--text-error); }
+    &.kanban-plugin__workspace-discussion-toggle {
+      color: var(--text-normal);
+      background: var(--background-secondary);
+      border-color: var(--background-modifier-border);
+      .kanban-plugin__workspace-agenda-count {
+        display: inline-grid;
+        place-items: center;
+        border-radius: 1em;
+        min-width: 18px;
+        min-height: 18px;
+        padding: 0 4px;
+        background: var(--interactive-accent);
+        color: var(--text-on-accent);
+      }
+    }
+    &.kanban-plugin__display-options {
+      span:not(.kanban-plugin__icon) {
+        max-width: 14em;
+        text-overflow: ellipsis;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+    }
+    &:is(.kanban-plugin__close-view,.kanban-plugin__clear-display,.kanban-plugin__card-filter-reset,.kanban-plugin__search-cancel-button) {
+      min-width: 32px;
+      padding: 5px;
+    }
+  }
+  select, input {
+    border: 1px solid var(--background-modifier-border);
+    background-color: var(--background-primary);
+    color: var(--text-normal);
+    padding-block: 4px;
+    padding-inline: 9px;
+  }
+  select {
+    appearance: auto;
+    padding-inline-end: 4px;
+    cursor: pointer;
+    max-width: min(100%, 22em);
+  }
+  .kanban-plugin__filter-choice {
+    position: relative;
+    display: inline-flex;
+    max-width: 100%;
+    .kanban-plugin__icon {
+      position: absolute;
+      inset-inline-start: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-muted);
+      &:last-child { inset-inline: auto 8px; --icon-size: 14px; }
+    }
+    select {
+      appearance: none;
+      font-weight: var(--font-medium);
+      padding-inline: 33px 28px;
+      background: var(--background-secondary);
+      border: 1px solid transparent;
+      &:hover { border-color: var(--background-modifier-border-hover); }
+    }
+  }
+  .kanban-plugin__search-wrapper {
+    position: static;
+    flex-basis: 100%;
+    padding: 3px 4px 3px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--background-modifier-border);
+    color: var(--text-muted);
+    flex-wrap: nowrap;
+    &:focus-within { border-color: var(--interactive-accent); }
+    input {
+      flex: 1 1 auto;
+      border: none;
+      outline: none;
+      font-size: var(--font-ui-medium);
+      padding-inline: 5px;
+    }
+  }
+  .kanban-plugin__view-settings:not([hidden]) {
+    display: flex;
+    box-sizing: border-box;
+    position: relative;
+    flex: 1 1 100%;
+    align-items: flex-end;
+    gap: 10px 18px;
+    background: var(--background-secondary);
+    padding: 12px;
+    padding-inline-end: 46px;
+    border-radius: 10px;
+    .kanban-plugin__card-filters { align-items: flex-end; gap: 8px; }
+    .kanban-plugin__card-filters label > select { max-width: 100%; }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      max-width: 100%;
+      min-width: 0;
+      color: var(--text-muted);
+      font-size: var(--font-ui-smaller);
+      font-weight: var(--font-medium);
+    }
+    .kanban-plugin__saved-view-editor {
+      width: 100%;
+      border-top: 1px solid var(--background-modifier-border);
+      padding-top: 10px;
+      label { flex: 1 1 10rem; }
+    }
+    .kanban-plugin__close-view { position: absolute; inset-block-start: 6px; inset-inline-end: 6px; }
+  }
+}
+
+.kanban-plugin {
+  // Keep selection apart from the task's completion checkbox.
+  .kanban-plugin__item-title-wrapper:has(.kanban-w2-bulk-card-control) {
+    flex-wrap: wrap;
+    .kanban-w2-bulk-card-control {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      flex: 0 0 100%;
+      min-height: 30px;
+      background: var(--background-secondary);
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 3px 6px;
+      margin: 0 0 5px;
+      gap: 7px;
+      cursor: pointer;
+      &:hover { background: var(--background-modifier-hover); }
+      &:has(:checked) { border-color: var(--interactive-accent); }
+      &:has(:focus-visible) { outline: 2px solid var(--interactive-accent); }
+      .kanban-w2-bulk-card-checkbox { margin: 0; }
+      .kanban-workflow-bulk-card-label, .kanban-workflow-selected-label {
+        display: inline-flex;
+        color: var(--text-normal);
+        font-size: var(--font-ui-small);
+        background: transparent;
+        font-weight: var(--font-medium);
+        padding: 0;
+      }
+    }
+  }
+  .kanban-plugin__item-button-wrapper { padding: 5px 7px; border-top: 0; }
+  button.kanban-plugin__new-item-button {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    width: 100%;
+    gap: 7px;
+    padding: 6px 8px;
+    border: none;
+    border-radius: 7px;
+    box-shadow: none;
+    min-height: 32px;
+    height: auto;
+    font-size: var(--font-ui-small);
+    font-weight: var(--font-medium);
+    color: var(--text-muted);
+    cursor: pointer;
+    .kanban-plugin__icon { display: inline-flex; --icon-size: 16px; }
+    &:hover { color: var(--text-normal); background: var(--background-modifier-hover); }
+  }
+  .kanban-plugin__lane-title-count:not(.wip-exceeded) {
+    padding: 4px 6px;
+    border-radius: 6px;
+    background: var(--background-modifier-hover);
+    font-variant-numeric: tabular-nums;
+  }
+  .kanban-plugin__lane-input-actions button, .kanban-plugin__item-submit-button,
+  .kanban-workflow-column-navigation-button {
+    box-shadow: none;
+    border-radius: 7px;
+    min-height: 32px;
+    cursor: pointer;
+  }
+  .kanban-workflow-column-navigation {
+    border: none;
+    padding: 0;
+    margin: 6px 12px 0;
+    .kanban-workflow-column-navigation-button {
+      border: 0;
+      background-color: transparent;
+      &:hover:not(:disabled) { background-color: var(--background-modifier-hover); }
+    }
+  }
+  .kanban-workflow-details-button, .kanban-plugin__item .kanban-plugin__item-postfix-button {
+    width: 26px;
+    min-width: 26px;
+    height: 28px;
+    border-radius: 6px;
+    box-shadow: none;
+  }
+  :is(.kanban-plugin__lane-input-actions button, .kanban-plugin__item-submit-button,
+      .kanban-plugin__new-item-button, .kanban-plugin__item-postfix-button,
+      .kanban-workflow-details-button):focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: -2px;
+  }
+}
+
+@container kanban-tools (max-width: 580px) {
+  .kanban-plugin .kanban-plugin__board-controls {
+    .kanban-plugin__board-actions { margin-inline-start: 0; }
+    .kanban-plugin__board-tools, .kanban-plugin__board-actions {
+      flex: 1 1 100%;
+      gap: 3px;
+      button { padding-inline: 7px; gap: 5px; }
+    }
+    .kanban-plugin__board-tools .kanban-plugin__find-cards > span:not(.kanban-plugin__icon) {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    .kanban-plugin__view-settings:not([hidden]) {
+      .kanban-plugin__card-filters, label { flex: 1 1 100%; }
+    }
+  }
+}
+@media (pointer: coarse) {
+  .kanban-plugin .kanban-plugin__board-controls :is(button, select, input),
+  .kanban-plugin button.kanban-plugin__new-item-button,
+  .kanban-plugin .kanban-workflow-column-navigation-button { min-height: 44px; }
+  .kanban-plugin .kanban-workflow-details-button, .kanban-plugin .kanban-plugin__item .kanban-plugin__item-postfix-button {
+    width: 36px;
+    height: 40px;
+  }
+}
+@media (forced-colors: active) {
+  .kanban-plugin .kanban-plugin__board-controls button,
+  .kanban-plugin button.kanban-plugin__new-item-button { border: 1px solid ButtonText; }
+}

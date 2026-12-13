@@ -40,6 +40,7 @@ const captureBlockIdPattern = /^kc-[a-z0-9]{10}$/;
 const captureBlockSuffixPattern = /\r?\n[ \t]*\r?\n(?: {4}|\t)\^(kc-[a-z0-9]{10})[ \t]*$/;
 
 export function findCaptureBlockSuffix(raw: string): { start: number; blockId: string } | undefined {
+  if (!raw.includes('\n')) return undefined;
   const suffix = captureBlockSuffixPattern.exec(raw);
   return suffix ? { start: suffix.index, blockId: suffix[1] } : undefined;
 }
@@ -59,6 +60,7 @@ export function addBlockId(str: string, item: Item) {
 }
 
 export function removeBlockId(str: string) {
+  if (!str.includes('\n')) return str.includes('^') ? str.replace(/\s+\^([a-zA-Z0-9-]+)$/, '') : str;
   const lines = str.split(/(?:\r\n|\n)/g);
 
   lines[0] = lines[0].replace(/\s+\^([a-zA-Z0-9-]+)$/, '');

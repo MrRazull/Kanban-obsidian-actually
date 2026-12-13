@@ -54,3 +54,48 @@ export function filterCardRowsForReveal<Item extends { id: string }, Row extends
   if (!isFilterActive) return rows;
   return rows.filter((row) => row.item.id === revealedItemId || matches(row.item));
 }
+
+/** Coordinates from search are never stored in Markdown. IDs are local to the live board. */
+export interface CardLocator {
+  board: string;
+  lane: string;
+  text: string;
+  checkChar?: string;
+  blockId?: string;
+}
+
+export interface LocatedCard extends CardLocator {
+  itemId: string;
+  laneId: string;
+  laneNumber: number;
+  cardNumber: number;
+  previous: string;
+}
+
+export function locateCards(board: import('../components/types').Board, path: string, expected: CardLocator): LocatedCard[] {
+  const found: LocatedCard[] = [];
+  if (expected.board !== path) return found;
+  board.children.forEach((lane, column) => {
+    if (lane.data.title !== expected.lane) return;
+    lane.children.forEach((item, row) => {
+      if (item.data.titleRaw !== expected.text || item.data.checkChar !== expected.checkChar ||
+          (item.data.blockId || '') !== (expected.blockId || '')) return;
+      found.push({
+        board: path, lane: expected.lane, text: expected.text, checkChar: expected.checkChar, blockId: expected.blockId,
+        itemId: item.id, laneId: lane.id, laneNumber: column + 1, cardNumber: row + 1,
+        previous: lane.children[row - 1]?.data.titleRaw.split(/\r?\n/, 1)[0].slice(0, 60) || '',
+      });
+    });
+  });
+  return found;
+}
+
+export function confirmLocatedCard(
+  board: import('../components/types').Board, path: string, target: LocatedCard, matchCount: number
+): LocatedCard | null {
+  const matches = locateCards(board, path, target);
+  if (matches.length !== matchCount) return null;
+  return matches.find(card => card.itemId === target.itemId && card.laneId === target.laneId &&
+    (matchCount === 1 || (card.cardNumber === target.cardNumber && card.laneNumber === target.laneNumber &&
+      card.previous === target.previous))) ?? null;
+}

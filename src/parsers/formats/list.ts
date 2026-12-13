@@ -15,6 +15,7 @@ import {
   Lane,
   LaneTemplate,
 } from 'src/components/types';
+import { bindingData, bindingRef, itemBinding } from '../../features/taskBindingRef';
 import { laneTitleWithMaxItems } from 'src/helpers';
 import { findCardSourceMarker, removeCardSourceMetadata } from 'src/helpers/cardSource';
 import { defaultSort } from 'src/helpers/util';
@@ -66,6 +67,8 @@ function protectedTaskRanges(stateManager: StateManager, title: string) {
   return ranges;
 }
 
+const searchNodeTypes = new Set(['text', 'wikilink', 'embedWikilink', 'image', 'inlineCode', 'code']);
+
 export function listItemToItemData(stateManager: StateManager, md: string, item: TaskItem) {
   const moveTags = stateManager.getSetting('move-tags');
   const moveDates = stateManager.getSetting('move-dates');
@@ -73,15 +76,21 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
   const startNode = item.children.first();
   const endNode = item.children.last();
 
-  const start =
-    startNode.type === 'paragraph'
-      ? getNodeContentBoundary(startNode).start
-      : startNode.position.start.offset;
-  const end =
-    endNode.type === 'paragraph'
-      ? getNodeContentBoundary(endNode).end
-      : endNode.position.end.offset;
+  const firstBoundary = startNode.type === 'paragraph' ? getNodeContentBoundary(startNode) : null;
+  const start = firstBoundary ? firstBoundary.start : startNode.position.start.offset;
+  const end = endNode.type !== 'paragraph' ? endNode.position.end.offset :
+    (startNode === endNode ? firstBoundary : getNodeContentBoundary(endNode)).end;
   const itemBoundary: ContentBoundary = { start, end };
+
+  // Reject checkboxes and other plain list entries without slicing a second
+  // copy of the title. Validate the entire source of a possible reference.
+  if (item.checked == null && startNode === endNode && startNode.type === 'paragraph' &&
+      md.startsWith('[kanban-task:: [[', start)) {
+    const raw = md.slice(item.position.start.offset, item.position.end.offset);
+    const marker = /^[ \t]*(?:[-+*]|\d+[.)])[ \t]+(\[kanban-task:: .+\])[ \t]*$/.exec(raw);
+    const ref = marker && bindingRef(marker[1]);
+    if (ref) return bindingData(ref);
+  }
 
   let itemContent = getStringFromBoundary(md, itemBoundary);
   const captureAnchor = findCaptureBlockSuffix(itemContent);
@@ -105,28 +114,13 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
   let title = itemContent;
   let titleSearch = '';
 
-  visit(
-    item,
-    ['text', 'wikilink', 'embedWikilink', 'image', 'inlineCode', 'code', 'hashtag'],
-    (node: any, i, parent) => {
-      if (isCardSourceNode(node)) return;
-
-      if (node.type === 'hashtag') {
-        if (!parent.children.first()?.value?.startsWith('```')) {
-          titleSearch += ' #' + node.value;
-        }
-      } else {
-        titleSearch += node.value || node.alt || '';
-      }
-    }
-  );
-
+  // Collect search text and metadata in the same source-order traversal.
   const itemData: ItemData = {
     titleRaw: removeBlockId(dedentNewLines(replaceBrs(itemContent))),
     blockId: captureAnchor?.blockId,
     title: '',
-    titleSearch,
-    titleSearchRaw: titleSearch,
+    titleSearch: '',
+    titleSearchRaw: '',
     metadata: {
       dateStr: undefined,
       date: undefined,
@@ -146,9 +140,13 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
   let primaryBlockId: string | undefined;
   visit(
     item,
-    (node) => node.type !== 'paragraph' && !isCardSourceNode(node),
+    (node) => node.type !== 'paragraph' && (!cardSourceMarker || !isCardSourceNode(node)),
     (node, i, parent) => {
       const genericNode = node as ValueNode;
+      if (searchNodeTypes.has(node.type)) {
+        const content = node as { value?: string; alt?: string };
+        titleSearch += content.value || content.alt || '';
+      }
 
       if (genericNode.type === 'blockid') {
         if (captureAnchor) return true;
@@ -167,6 +165,7 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
           itemData.metadata.tags = [];
         }
 
+        titleSearch += ' #' + genericNode.value;
         itemData.metadata.tags.push('#' + genericNode.value);
 
         if (moveTags) {
@@ -227,6 +226,7 @@ export function listItemToItemData(stateManager: StateManager, md: string, item:
     }
   );
 
+  itemData.titleSearch = itemData.titleSearchRaw = titleSearch;
   itemData.title = preprocessTitle(
     stateManager,
     removeCardSourceMetadata(dedentNewLines(executeDeletion(title)))
@@ -378,6 +378,14 @@ export function astToUnhydratedBoard(
 }
 
 export function updateItemContent(stateManager: StateManager, oldItem: Item, newContent: string) {
+  if (itemBinding(oldItem)) {
+    const ref = bindingRef(newContent);
+    // Generic edits (including an archive timestamp) cannot change a reference
+    // into an independent task. Editing task text belongs to the source file.
+    return ref && newContent !== oldItem.data.titleRaw
+      ? { ...oldItem, data: bindingData(ref) }
+      : oldItem;
+  }
   const md = `- [${oldItem.data.checkChar}] ${addBlockId(indentNewLines(newContent), oldItem)}`;
 
   const ast = parseFragment(stateManager, md);
@@ -446,6 +454,8 @@ export function reparseBoard(stateManager: StateManager, board: Board) {
 }
 
 function itemToMd(item: Item) {
+  if (itemBinding(item)) return '- ' + item.data.titleRaw;
+  if (item.data.taskBinding) throw new Error('Invalid Kanban task reference');
   return `- [${item.data.checkChar}] ${addBlockId(indentNewLines(item.data.titleRaw), item)}`;
 }
 

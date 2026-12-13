@@ -51,6 +51,7 @@ function Item({
           <div className={c('setting-item-label')}>{t('Metadata key')}</div>
           <input
             type="text"
+            aria-label={t('Metadata key')}
             value={item.data.metadataKey}
             onChange={(e) => updateKey((e.target as HTMLInputElement).value)}
           />
@@ -59,27 +60,48 @@ function Item({
           <div className={c('setting-item-label')}>{t('Display label')}</div>
           <input
             type="text"
+            aria-label={t('Display label')}
             value={item.data.label}
             onChange={(e) => updateLabel((e.target as HTMLInputElement).value)}
           />
         </div>
       </div>
       <div className={c('setting-toggle-wrapper')}>
-        <div>
-          <div
+        <div
+          role="checkbox"
+          tabIndex={isStatic ? -1 : 0}
+          aria-checked={!!item.data.shouldHideLabel}
+          onClick={toggleShouldHideLabel}
+          onKeyDown={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              e.preventDefault();
+              if (!e.repeat) toggleShouldHideLabel();
+            }
+          }}
+        >
+          <span
             className={`checkbox-container ${item.data.shouldHideLabel ? 'is-enabled' : ''}`}
-            onClick={toggleShouldHideLabel}
-            aria-label={t('Hide label')}
+            aria-hidden="true"
           />
-          <div className={c('setting-item-label')}>{t('Hide label')}</div>
+          <span className={c('setting-item-label')}>{t('Hide label')}</span>
         </div>
-        <div>
-          <div
+        <div
+          role="checkbox"
+          tabIndex={isStatic ? -1 : 0}
+          aria-checked={!!item.data.containsMarkdown}
+          onClick={toggleContainsMarkdown}
+          onKeyDown={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              e.preventDefault();
+              if (!e.repeat) toggleContainsMarkdown();
+            }
+          }}
+        >
+          <span
             className={`checkbox-container ${item.data.containsMarkdown ? 'is-enabled' : ''}`}
-            onClick={toggleContainsMarkdown}
-            aria-label={t('Field contains markdown')}
+            aria-hidden="true"
           />
-          <div className={c('setting-item-label')}>{t('Field contains markdown')}</div>
+          <span className={c('setting-item-label')}>{t('Field contains markdown')}</span>
         </div>
       </div>
     </div>
@@ -102,9 +124,14 @@ function Item({
           </Droppable>
         )}
         <div className={c('setting-button-wrapper')}>
-          <div className="clickable-icon" onClick={deleteKey} aria-label={t('Delete')}>
+          <button
+            type="button"
+            className={c('remove-rule')}
+            onClick={deleteKey}
+            aria-label={`${t('Remove displayed property')} · ${item.data.metadataKey || itemIndex + 1}`}
+          >
             <Icon name="lucide-trash-2" />
-          </div>
+          </button>
           <div
             className="mobile-option-setting-drag-icon clickable-icon"
             aria-label={t('Drag to rearrange')}
@@ -351,6 +378,7 @@ function MetadataSettings(props: MetadataSettingsProps) {
       </DndContext>
       <div className={c('setting-key-input-wrapper')}>
         <input
+          aria-label={t('Metadata key')}
           placeholder={t('Metadata key')}
           type="text"
           value={inputValue}
@@ -372,6 +400,7 @@ function MetadataSettings(props: MetadataSettingsProps) {
           {...inputProps}
         />
         <button
+          type="button"
           aria-label={t('Add key')}
           onClick={() => {
             newKey();

@@ -22,7 +22,7 @@ import {
   matchesCardFilter,
 } from 'src/helpers/cardFilters';
 import { matchesNamedCardView, resolveNamedCardViews } from 'src/helpers/namedCardViews';
-import { findBlockTarget } from 'src/helpers/cardReveal';
+import { findBlockTarget, confirmLocatedCard } from 'src/helpers/cardReveal';
 import type { BulkCardAction } from 'src/helpers/bulkCards';
 import { collectCancelledSymbols, collectDoneSymbols, getCheckCharKind } from 'src/helpers/taskStatus';
 import { getTasksPluginSettings } from 'src/parsers/helpers/inlineMetadata';
@@ -59,6 +59,7 @@ import {
 import { baseClassName, c, useSearchValue } from './helpers';
 import { DataTypes, Item } from './types';
 import { removeBlockId } from '../parsers/helpers/parser';
+import { itemBinding } from '../features/taskBindingRef';
 
 const boardScrollTiggers = [DataTypes.Item, DataTypes.Lane];
 const boardAccepts = [DataTypes.Lane];
@@ -67,6 +68,7 @@ interface ActiveCardReveal {
   blockId?: string;
   itemId: string;
   laneId: string;
+  location?: CapturedCardRevealRequest['options']['location'];
   fromWorkspace?: boolean;
   captureRequestId?: number;
   capturedStatus?: Extract<CapturedCardRevealStatus, 'opened' | 'revealed' | 'details-only'>;
@@ -214,6 +216,32 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   const revealRestoreRef = useRef<RevealRestoreState | null>(null);
   const revealTimerRef = useRef<number | null>(null);
   const revealHighlightRef = useRef<HTMLElement | null>(null);
+  const searchToggleRef = useRef<HTMLButtonElement>(null);
+  const viewToggleRef = useRef<HTMLButtonElement>(null);
+  const optionsRef = useRef<HTMLDivElement>(null);
+  const [viewOptionsOpen, setViewOptionsOpen] = useState(false);
+  const bindings = view.plugin.taskBindings?.store;
+  const [bindingRevision, refreshBoundCards] = useState(0);
+  useEffect(() => {
+    if (!boardData || !bindings) return;
+    const release: (() => void)[] = [];
+    for (const lane of boardData.children) {
+      for (const item of lane.children) {
+        if (!item.data.taskBinding) continue;
+        const ref = itemBinding(item);
+        // Keep filtered-out sources observed too, so that a later edit can reveal them.
+        if (ref) release.push(bindings.watch(ref, () => undefined));
+      }
+    }
+    if (!release.length) return;
+    release.push(bindings.observeBoard(filePath, () => refreshBoundCards(n => n + 1)));
+    return () => { for (const dispose of release) dispose(); };
+  }, [bindings, filePath, boardData]);
+  const boundRow = useCallback((item: Item) => {
+    const ref = itemBinding(item);
+    return ref ? bindings?.current(ref) : undefined;
+  }, [bindings, bindingRevision]);
+  const boundText = useCallback((item: Item) => boundRow(item)?.title, [boundRow]);
 
   const dateColors = stateManager.useSetting('date-colors');
   const tagColors = stateManager.useSetting('tag-colors');
@@ -232,6 +260,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
 
   useEffect(() => {
     setActiveNamedViewId(null);
+    setViewOptionsOpen(false);
   }, [stateManager, filePath]);
 
   useEffect(() => {
@@ -377,7 +406,13 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
           setSearchQuery(data.data);
           setDebouncedSearchQuery(data.data);
         } else {
-          setIsSearching((val) => !val);
+          if (searchRef.current) {
+            setSearchQuery('');
+            setDebouncedSearchQuery('');
+            setIsSearching(false);
+          } else {
+            setIsSearching(true);
+          }
         }
       }
     };
@@ -407,7 +442,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
 
     const onCapturedRevealRequest = () => {
       const request = view.consumePendingCapturedCardReveal();
-      if (workspace.detailsOnly) workspace.close(false);
+      if (workspace.detailsOnly && !request?.options.location) workspace.close(false);
       setPendingRevealBlockId(null);
       setActiveReveal(null);
       setCapturedCardContext(null);
@@ -497,7 +532,17 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
       return;
     }
 
-    const target = findBlockTarget(boardData, request.blockId);
+    const location = request.options.location;
+    if (location && boardData !== stateManager.state) return;
+    const located = location && confirmLocatedCard(boardData, filePath, location.target, location.matchCount);
+    if (location && !located) {
+      view.completeCapturedCardReveal(request.id, { status: 'missing' });
+      setActiveReveal(null);
+      return;
+    }
+    const target = located
+      ? { status: 'found' as const, itemId: located.itemId, laneId: located.laneId, blockId: request.blockId || undefined }
+      : findBlockTarget(boardData, request.blockId);
     if (target.status === 'archived' || target.status === 'missing') {
       view.completeCapturedCardReveal(request.id, { status: target.status });
       setActiveReveal(null);
@@ -520,7 +565,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
     }
 
     const detailsOnly = request.options.detailsOnly === true;
-    const opensDetails = workflowUi || detailsOnly;
+    const opensDetails = !location && (workflowUi || detailsOnly);
     const capturedStatus: Extract<CapturedCardRevealStatus, 'opened' | 'revealed' | 'details-only'> = detailsOnly
       ? 'details-only'
       : opensDetails
@@ -538,6 +583,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
       blockId: target.blockId,
       itemId: target.itemId,
       laneId: target.laneId,
+      location,
       captureRequestId: request.id,
       capturedStatus,
     });
@@ -656,6 +702,11 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
       return;
     }
 
+    if (activeReveal.location && !confirmLocatedCard(boardData, filePath,
+      activeReveal.location.target, activeReveal.location.matchCount)) {
+      setActiveReveal(null);
+      return;
+    }
     let attempts = 0;
     let animationFrame = 0;
     let timeoutId: number | null = null;
@@ -776,6 +827,13 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   // и памяти компонента — файл доски не читается и не пишется (D31, D41).
   const focusVisibility = useMemo(
     () => {
+      if (activeFocusMode === 'off') {
+        return computeFocusVisibility(
+          boardData.children.map(({ id }) => ({ id, cards: [] })),
+          activeFocusMode
+        );
+      }
+
       const taskSettings = getTasksPluginSettings(stateManager.app)?.statusSettings ?? null;
       const done = collectDoneSymbols(taskSettings);
       const cancelled = collectCancelledSymbols(taskSettings);
@@ -784,21 +842,21 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
       return computeFocusVisibility(
         boardData.children.map((lane) => ({
           id: lane.id,
-          cards: lane.children.map((item) => ({
-            checked: item.data.checked,
-            checkChar: item.data.checkChar,
-            completed: getCheckCharKind(item.data.checkChar, done, cancelled) !== 'open',
-            dateISO: item.data.metadata.date
-              ? item.data.metadata.date.format('YYYY-MM-DD')
-              : null,
-          })),
+          cards: lane.children.map((item) => {
+            const checkChar = item.data.taskBinding ? boundRow(item)?.status ?? ' ' : item.data.checkChar;
+            return {
+              checked: item.data.checked,
+              checkChar,
+              completed: getCheckCharKind(checkChar, done, cancelled) !== 'open',
+            };
+          }),
         })),
         activeFocusMode,
         [...focusExpandedIds, ...pinnedIds, ...(activeReveal ? [activeReveal.laneId] : [])],
         focusShowAll
       );
     },
-    [boardData, activeFocusMode, focusExpandedIds, focusShowAll, pinnedLaneNames, activeReveal?.laneId, stateManager]
+    [boardData, activeFocusMode, focusExpandedIds, focusShowAll, pinnedLaneNames, activeReveal?.laneId, stateManager, boundRow]
   );
 
   // ---------- B6.4: сохранённые фильтры-пресеты ----------
@@ -828,15 +886,15 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
     const cancelledSymbols = collectCancelledSymbols(tasksSettings);
     const todayISO = moment().format('YYYY-MM-DD');
 
-    const cards: Item[] = boardData
-      ? boardData.children.reduce<Item[]>((all, lane) => all.concat(lane.children), [])
-      : [];
-
-    const toCard = (item: Item) => ({
-      dateISO: item.data.metadata.date ? item.data.metadata.date.format('YYYY-MM-DD') : null,
-      tags: item.data.metadata.tags,
-      status: getCheckCharKind(item.data.checkChar, doneSymbols, cancelledSymbols),
-    });
+    const toCard = (item: Item) => {
+      const source = item.data.taskBinding && boundRow(item);
+      return {
+        dateISO: source ? /📅\s*(\d{4}-\d{2}-\d{2})/.exec(source.title)?.[1] || null :
+          item.data.metadata.date?.format('YYYY-MM-DD') || null,
+        tags: source ? source.title.match(/#[\p{L}\p{M}\d_/-]+/gu) || [] : item.data.metadata.tags,
+        status: getCheckCharKind(source ? source.status : item.data.checkChar, doneSymbols, cancelledSymbols),
+      };
+    };
 
     const filterIsActive = isCardFilterActive(cardFilter);
     const activeNamedView = activeNamedViewId
@@ -845,6 +903,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
     const activeNamedViewDefinition = activeNamedView?.valid ? activeNamedView.definition : null;
     const isActive = filterIsActive || activeNamedViewId !== null;
     const matches = (item: Item) => {
+      if (!isActive) return true;
       if (activeNamedViewId !== null && !activeNamedViewDefinition) return false;
       const card = toCard(item);
       return (
@@ -852,14 +911,25 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
         (activeNamedViewId === null || matchesNamedCardView(activeNamedViewDefinition, card, todayISO))
       );
     };
-    const visibleCards = cards.filter(matches).length;
+    let visibleCards = 0, totalCards = 0;
+    const tagged: Array<{tags?: string[]}> = [];
+    for (const lane of boardData.children) {
+      totalCards += lane.children.length;
+      for (const item of lane.children) {
+        const info = item.data.taskBinding ? toCard(item) : item.data.metadata;
+        if (info.tags?.length) tagged.push(info);
+        if (isActive && matches(item)) visibleCards++;
+      }
+    }
+    if (!isActive) visibleCards = totalCards;
 
     return {
+      boundRow,
       filter: cardFilter,
       filterIsActive,
       isActive,
-      tags: collectFilterTags(cards.map(toCard)),
-      totalCards: cards.length,
+      tags: collectFilterTags(tagged),
+      totalCards,
       visibleCards,
       matches,
       setFilter: (next: CardFilterState) => view.setCardFilter(next),
@@ -869,14 +939,15 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
       setActiveNamedViewId,
       revealedItemId: activeReveal?.itemId || null,
     };
-  }, [boardData, cardFilter, activeNamedViewId, namedViews, activeReveal?.itemId, stateManager, view]);
+  }, [boardData, cardFilter, activeNamedViewId, namedViews, activeReveal?.itemId, stateManager, view, boundRow]);
 
   const searchValue = useSearchValue(
     boardData,
     debouncedSearchQuery,
     setSearchQuery,
     setDebouncedSearchQuery,
-    setIsSearching
+    setIsSearching,
+    boundText
   );
 
   const bulkSelectionContextValue = useMemo<BulkCardSelectionContextProps>(() => ({
@@ -886,6 +957,10 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
   }), [bulkSelectionMode, selectedCardIds, toggleSelectedCard]);
 
   useEffect(() => {
+    if (!selectedCardIds.size) {
+      setHiddenSelectedCount(0);
+      return;
+    }
     const root = rootRef.current;
     const visibleIds = new Set(
       Array.from(root?.querySelectorAll<HTMLElement>('[data-item-id]') || [])
@@ -904,8 +979,6 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
     focusExpandedIds,
     focusShowAll,
     activeSwimlaneMode,
-    searchQuery,
-    debouncedSearchQuery,
     searchValue,
     cardFilterValue,
     activeReveal,
@@ -913,11 +986,11 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
 
   const compact = boardStyle !== 'classic' || workflowUi;
   const showWorkspace = workflowUi || workspace.detailsOnly;
-  const workspaceSessionOpen = workflowUi && workspace.isOpen && workspace.view !== 'details';
-  const filterBar = boardView !== 'table' && <CardFilterBar compact={compact} />;
+  const temporarilyShowBoard = !!activeReveal?.location && (workspace.detailsOnly || workspace.view !== 'details');
+  const workspaceSessionOpen = !temporarilyShowBoard && workflowUi && workspace.isOpen && workspace.view !== 'details';
+  const filterBar = boardView !== 'table' && <CardFilterBar />;
   const displayBar = boardView !== 'table' && (
     <BoardViewModeBar
-      compact={compact}
       focusMode={activeFocusMode}
       swimlaneMode={activeSwimlaneMode}
       onFocusModeChange={(mode) => {
@@ -928,7 +1001,20 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
       onSwimlaneModeChange={setActiveSwimlaneMode}
     />
   );
-  const namedViewsBar = <NamedCardViewsBar view={view} stateManager={stateManager} compact={compact} />;
+  const namedViewsBar = <NamedCardViewsBar view={view} stateManager={stateManager} />;
+  const hasCustomDisplay = activeNamedViewId !== null ||
+    (boardView !== 'table' && (activeFocusMode !== 'off' || activeSwimlaneMode !== 'none'));
+  const closeBoardSearch = () => {
+    setSearchQuery('');
+    setDebouncedSearchQuery('');
+    setIsSearching(false);
+    searchToggleRef.current?.focus();
+  };
+  const optionsId = 'kanban-options-' + view.id;
+  const closeOptions = () => {
+    setViewOptionsOpen(false);
+    viewToggleRef.current?.focus();
+  };
   const boardContent = boardView === 'table' ? (
     <TableView boardData={boardData} stateManager={stateManager} />
   ) : (
@@ -986,55 +1072,45 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
             {(isLaneFormVisible || boardData.children.length === 0) && (
               <LaneForm onNewLane={onNewLane} closeLaneForm={closeLaneForm} />
             )}
-            {isSearching && (
-              <div className={c('search-wrapper')} hidden={workspaceSessionOpen}>
-                <input
-                  ref={searchRef}
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery((e.target as HTMLInputElement).value);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      setSearchQuery('');
-                      setDebouncedSearchQuery('');
-                      (e.target as HTMLInputElement).blur();
-                      setIsSearching(false);
-                    }
-                  }}
-                  type="text"
-                  className={c('filter-input')}
-                  placeholder={t('Search...')}
-                />
-                <a
-                  className={`${c('search-cancel-button')} clickable-icon`}
-                  onClick={() => {
-                    setSearchQuery('');
-                    setDebouncedSearchQuery('');
-                    setIsSearching(false);
-                  }}
-                  aria-label={t('Cancel')}
-                >
-                  <Icon name="lucide-x" />
-                </a>
-              </div>
-            )}
             <div className={c('board-controls')} role="group" aria-label={t('Board controls')} hidden={workspaceSessionOpen}>
-              {workflowUi ? (
-                <>
-                  <div className={c('workflow-controls-group')} role="group" aria-label={t('Board selection')}>
-                    <span className={c('workflow-controls-label')}>{t('Selection')}</span>
-                    {filterBar}
-                    {namedViewsBar}
-                  </div>
-                  {displayBar && (
-                    <div className={c('workflow-controls-group')} role="group" aria-label={t('Board display')}>
-                      <span className={c('workflow-controls-label')}>{t('Display')}</span>
-                      {displayBar}
-                    </div>
-                  )}
-                </>
-              ) : <>{filterBar}{displayBar}{namedViewsBar}</>}
+              <div className={c('board-tools')}>
+                {filterBar}
+                <button type="button" ref={searchToggleRef} aria-expanded={isSearching}
+                  aria-label={t('Search this board')} className={c('find-cards')}
+                  onClick={() => isSearching ? closeBoardSearch() : setIsSearching(true)}>
+                  <Icon name="lucide-search" /><span>{t('Find cards')}</span>
+                </button>
+                <button type="button" ref={viewToggleRef} aria-expanded={viewOptionsOpen}
+                  aria-controls={optionsId} className={c('display-options')}
+                  data-custom={hasCustomDisplay ? 'true' : undefined}
+                  onClick={(event) => {
+                    if (viewOptionsOpen) return closeOptions();
+                    setViewOptionsOpen(true);
+                    if (event.detail === 0) view.getWindow().requestAnimationFrame(() =>
+                      optionsRef.current?.querySelector<HTMLElement>('select,button')?.focus()
+                    );
+                  }}>
+                  <Icon name="lucide-sliders-horizontal" />
+                  <span>{activeNamedViewId ? cardFilterValue.activeNamedView?.name || t('Unavailable') : t('View')}</span>
+                  <Icon name={viewOptionsOpen ? 'lucide-chevron-up' : 'lucide-chevron-down'} />
+                </button>
+                {hasCustomDisplay && (
+                  <button type="button" aria-label={t('Clear display settings')} title={t('Clear display settings')}
+                    className={c('clear-display')} onClick={() => {
+                      setActiveNamedViewId(null);
+                      if (boardView !== 'table') {
+                        setActiveFocusMode('off');
+                        setActiveSwimlaneMode('none');
+                        setFocusExpandedIds([]);
+                        setFocusShowAll(false);
+                      }
+                      viewToggleRef.current?.focus();
+                    }}>
+                    <Icon name="lucide-rotate-ccw" />
+                  </button>
+                )}
+              </div>
+              <div className={c('board-actions')} data-selecting={bulkSelectionMode ? 'true' : undefined}>
               <BulkCardSelectionBar
                 compact={compact}
                 active={bulkSelectionMode}
@@ -1057,10 +1133,44 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
                   aria-pressed={workspace.isOpen && workspace.view === 'discussion'}
                   onClick={(event) => workspace.openDiscussion(undefined, event.currentTarget)}
                 >
+                  <Icon name="lucide-messages-square" />
                   {t(workspace.agendaCount && !workspace.isOpen ? 'Continue discussion' : 'Discussion')}
                   {workspace.agendaCount > 0 && <span className={c('workspace-agenda-count')}>{workspace.agendaCount}</span>}
                 </button>
               )}
+              </div>
+              {isSearching && (
+                <div className={c('search-wrapper')} role="search">
+                  <Icon name="lucide-search" />
+                  <input ref={searchRef} value={searchQuery}
+                    onChange={(e) => setSearchQuery((e.target as HTMLInputElement).value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Escape' || e.isComposing) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      closeBoardSearch();
+                    }}
+                    type="text" className={c('filter-input')}
+                    aria-label={t('Search this board')} placeholder={t('Search this board')} />
+                  <button type="button" className={c('search-cancel-button')}
+                    onClick={closeBoardSearch} aria-label={t('Close search')}>
+                    <Icon name="lucide-x" />
+                  </button>
+                </div>
+              )}
+              <div id={optionsId} ref={optionsRef} hidden={!viewOptionsOpen}
+                className={c('view-settings')} role="group" aria-label={t('Board display')}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  closeOptions();
+                }}>
+                {displayBar}
+                {namedViewsBar}
+                <button type="button" className={c('close-view')} onClick={closeOptions}
+                  aria-label={t('Close view settings')}><Icon name="lucide-x" /></button>
+              </div>
             </div>
             {activeReveal && !workspaceSessionOpen && (
               <div className="kanban-w2-reveal-banner" role="status">
@@ -1100,7 +1210,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
               <div className={classcat([
                 c('workspace-layout'),
                 {
-                  [c('workspace-open')]: workspace.isOpen,
+                  [c('workspace-open')]: workspace.isOpen && !temporarilyShowBoard,
                   [c('workspace-session-open')]: workspaceSessionOpen,
                 },
               ])}>
@@ -1111,7 +1221,7 @@ export const Kanban = ({ view, stateManager }: KanbanProps) => {
                   {boardContent}
                 </div>
                 <BoardWorkspace
-                  workspace={workspace}
+                  workspace={temporarilyShowBoard ? { ...workspace, isOpen: false } : workspace}
                   items={workspaceItems}
                   getSource={getWorkspaceSource}
                   onReturnToCard={returnToWorkspaceCard}
@@ -1146,13 +1256,13 @@ export interface BoardViewModeBarProps {
 
 /** Transient per-view controls; durable defaults remain in the Settings panel. */
 export const BoardViewModeBar = ({
-  compact = false,
   focusMode,
   swimlaneMode,
   onFocusModeChange,
   onSwimlaneModeChange,
 }: BoardViewModeBarProps) => (
-  <div className={c('card-filters')} role="toolbar" aria-label={t('Board display')}>
+  <div className={c('card-filters')} role="group" aria-label={t('Board display')}>
+    <label>{t('Column visibility')}
     <select
       className={c('card-filter-preset')}
       aria-label={t('Focus mode')}
@@ -1160,9 +1270,11 @@ export const BoardViewModeBar = ({
       onChange={(e) => onFocusModeChange(normalizeFocusMode((e.target as HTMLSelectElement).value))}
     >
       {FOCUS_MODE_OPTIONS.map((option) => (
-        <option key={option.value} value={option.value}>{compact && option.value === 'off' ? t('Focus: off') : t(option.labelKey)}</option>
+        <option key={option.value} value={option.value}>{option.value === 'off' ? t('All columns') : t(option.labelKey)}</option>
       ))}
     </select>
+    </label>
+    <label>{t('Grouping')}
     <select
       className={c('card-filter-value')}
       aria-label={t('Group cards within a lane')}
@@ -1173,6 +1285,7 @@ export const BoardViewModeBar = ({
         <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
       ))}
     </select>
+    </label>
   </div>
 );
 
@@ -1180,9 +1293,8 @@ export const BoardViewModeBar = ({
  * B6.4: панель сохранённых фильтров. Обычные `<select>` — их можно пройти
  * клавиатурой и прочитать скринридером, и они не создают скрытых действий.
  */
-const CardFilterBar = ({ compact = false }: { compact?: boolean }) => {
+const CardFilterBar = () => {
   const cardFilter = useContext(CardFilterContext);
-  const workflowUi = useContext(KanbanContext)?.workflowUi === true;
 
   if (!cardFilter) return null;
 
@@ -1206,19 +1318,23 @@ const CardFilterBar = ({ compact = false }: { compact?: boolean }) => {
   };
 
   return (
-    <div className={c('card-filters')} role="toolbar" aria-label={t('Card filters')}>
+    <div className={c('card-filters')} role="group" aria-label={t('Card filters')}>
+      <label className={c('filter-choice')}>
+      <Icon name="lucide-list-filter" />
       <select
         className={c('card-filter-preset')}
         aria-label={t('Card filter')}
         value={filter.preset}
         onChange={(e) => onPresetChange((e.target as HTMLSelectElement).value)}
       >
-        <option value="none">{compact && !workflowUi ? t('Filter: all cards') : t('All cards')}</option>
+        <option value="none">{t('All cards')}</option>
         <option value="today">{t('Today')}</option>
         <option value="overdue">{t('Overdue')}</option>
         <option value="tag">{t('Tag')}</option>
         <option value="status">{t('Status')}</option>
       </select>
+      <Icon name="lucide-chevron-down" />
+      </label>
 
       {filter.preset === 'tag' && (
         <select
@@ -1264,7 +1380,12 @@ const CardFilterBar = ({ compact = false }: { compact?: boolean }) => {
           <button
             className={`${c('card-filter-reset')} clickable-icon`}
             aria-label={t('Clear filter')}
-            onClick={() => setFilter({ preset: 'none' })}
+            type="button"
+            onClick={(event) => {
+              event.currentTarget.closest('.kanban-plugin__card-filters')
+                ?.querySelector<HTMLSelectElement>('select')?.focus();
+              setFilter({ preset: 'none' });
+            }}
           >
             <Icon name="lucide-x" />
           </button>

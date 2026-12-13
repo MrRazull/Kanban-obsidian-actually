@@ -43,6 +43,8 @@ import { t } from './lang/helpers';
 import { basicFrontmatter, frontmatterKey } from './parsers/common';
 import { KanbanRuntime } from './features/runtime';
 import { getBoardWriteQueueState } from './helpers/boardWriteQueue';
+import { createCardNavigation } from './features/cardNavigation';
+import { TaskBindings } from './features/taskBindings';
 
 interface WindowRegistry {
   viewMap: Map<string, KanbanView>;
@@ -73,12 +75,37 @@ export default class KanbanPlugin extends Plugin {
   settings: KanbanSettings = {};
   appState: Record<string, unknown> = {};
   runtime: KanbanRuntime;
+  readonly taskBindings = new TaskBindings(this);
+  public readonly cardNavigation = createCardNavigation(this);
   private legacyPresetSerialized = '';
 
   // leafid => view mode
   kanbanFileModes: Record<string, string> = {};
   stateManagers: Map<TFile, StateManager> = new Map();
   private pendingBoardManagers = new Map<TFile, Promise<StateManager>>();
+
+  /** Wait on the same per-file queue as the live writer, including across reloads.
+   * A new write during the read invalidates this snapshot, even before its modify event.
+   */
+  async readIndexBoard(file: TFile, path: string) {
+    const { vault } = this.app;
+    const queue = getBoardWriteQueueState(vault, file);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const settled = queue.tail;
+      await settled;
+      this.runtime.assertActive();
+      if (queue.tail !== settled) continue;
+      const source = await vault.read(file);
+      this.runtime.assertActive();
+      if (queue.tail !== settled) continue;
+      if (file.path !== path || vault.getAbstractFileByPath(path) !== file || !hasFrontmatterKeyRaw(source)) break;
+      // Do not publish a search snapshot to a live manager or keep a writer for an unopened file.
+      const snapshot = new StateManager(this.app, null, source, () => {}, () => this.settings, file);
+      if (!snapshot.hasError() && snapshot.state.data.frontmatter?.[frontmatterKey]) return snapshot.state;
+      break;
+    }
+    throw new Error('Доску не удалось прочитать. Повторите поиск.');
+  }
 
   /** D63: reuse the same writer for a closed board without opening a leaf. */
   async getBoardManager(file: TFile): Promise<StateManager> {
@@ -159,6 +186,7 @@ export default class KanbanPlugin extends Plugin {
   }
 
   onunload() {
+    this.taskBindings.store.dispose();
     this.runtime?.dispose();
     this.stateManagers.forEach(manager => manager.retire());
     this.pendingBoardManagers.clear();
@@ -183,6 +211,7 @@ export default class KanbanPlugin extends Plugin {
     await this.loadSettings();
     this.runtime = new KanbanRuntime(this);
     await this.runtime.install();
+    this.taskBindings.store.install();
 
     this.MarkdownEditor = getEditorClass(this.app);
 
@@ -842,6 +871,8 @@ export default class KanbanPlugin extends Plugin {
       changedFiles.clear();
       refreshAll = false;
       this.stateManagers.forEach((manager) => {
+        // A retained D64 writer reloads fresh bytes via registerView or transact on next use.
+        if (manager.viewSet.size === 0 && !manager.stateReceivers?.length) return;
         const otherFiles = files.filter((file) => file !== manager.file);
         if (full || (otherFiles.length > 0 && mayDependOn(manager, otherFiles))) {
           manager.onFileMetadataChange();
@@ -896,7 +927,7 @@ export default class KanbanPlugin extends Plugin {
     this.registerEvent(
       (app as any).metadataCache.on('dataview:api-ready', () => {
         this.stateManagers.forEach((manager) => {
-          manager.forceRefresh();
+          if (manager.viewSet.size || manager.stateReceivers?.length) manager.forceRefresh();
         });
       })
     );

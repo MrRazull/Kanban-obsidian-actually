@@ -5,6 +5,7 @@ const FENCE = '.block-language-tasks';
 const SURFACE = `${FENCE}, ${QUERY}`;
 const SOURCE_ROW = '.plugin-tasks-list-item';
 const SOURCE_MARKER = 'data-tasks-open-source';
+const SOURCE_LABEL = 'data-tasks-source-label';
 const LABEL = 'data-workspace-tasks-readonly';
 const OPEN_SOURCE = 'data-workspace-tasks-open-source';
 
@@ -21,7 +22,7 @@ export function decorateWorkspaceTasksPreview(root: HTMLElement): () => void {
     const label = ownerDocument.createElement(isFence ? 'small' : 'li');
     if (!isFence) label.setAttribute('role', 'presentation');
     label.setAttribute(LABEL, '');
-    label.textContent = t('Read only');
+    label.textContent = t('Read only. Edit tasks in their source notes.');
     surface.prepend(label);
   };
 
@@ -30,14 +31,18 @@ export function decorateWorkspaceTasksPreview(root: HTMLElement): () => void {
     const currentButton = row.querySelector(`:scope > [${OPEN_SOURCE}]`);
     if (!row.hasAttribute(SOURCE_MARKER)) {
       currentButton?.remove();
-    } else if (!currentButton) {
-      const button = ownerDocument.createElement('button');
-      button.type = 'button';
-      button.contentEditable = 'false';
+      return;
+    }
+    const button = currentButton ?? ownerDocument.createElement('button');
+    if (!currentButton) {
+      button.setAttribute('type', 'button');
+      button.setAttribute('contenteditable', 'false');
       button.setAttribute(OPEN_SOURCE, '');
       button.textContent = t('Open task in note');
       row.append(button);
     }
+    const source = row.getAttribute(SOURCE_LABEL);
+    button.setAttribute('aria-label', source ? t('Open task in note') + ' · ' + source : t('Open task in note'));
   };
 
   const decorate = (element: Element) => {
@@ -72,7 +77,7 @@ export function decorateWorkspaceTasksPreview(root: HTMLElement): () => void {
   };
 
   root.addEventListener('click', openSource, true);
-  observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: [SOURCE_MARKER] });
+  observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: [SOURCE_MARKER, SOURCE_LABEL] });
   root.querySelectorAll(candidates).forEach(decorate);
 
   return () => {
