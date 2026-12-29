@@ -1,7 +1,7 @@
 import { Menu } from 'obsidian';
 import { memo, useContext, useEffect, useMemo, useState } from 'preact/compat';
 import { itemBinding } from '../../features/taskBindingRef';
-import type { SourceTask } from '../../features/taskBindingSource';
+import { sourceProblemText } from '../../features/taskBindingSource';
 import { isTaskCheckCharDone } from '../../parsers/helpers/inlineMetadata';
 import { KanbanContext } from '../context';
 import { Icon } from '../Icon/Icon';
@@ -14,11 +14,15 @@ export const BoundTask = memo(function BoundTask({item, isStatic}: {item: Item; 
   const { view, stateManager } = useContext(KanbanContext);
   const links = view.plugin.taskBindings;
   const ref = useMemo(() => itemBinding(item), [item.data.titleRaw]);
-  const [row, setRow] = useState<SourceTask | null | undefined>(() => links.store.current(ref));
+  const [snapshot, setSnapshot] = useState(() => ({
+    ref, row: links.store.current(ref), problem: links.store.problem(ref),
+  }));
+  // A re-render may already carry a new binding before the old effect unmounts.
+  const row = snapshot.ref === ref ? snapshot.row : undefined;
+  const problem = snapshot.ref === ref ? snapshot.problem : undefined;
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    setRow(links.store.current(ref));
-    return links.store.watch(ref, setRow);
+    return links.store.watch(ref, (row, problem) => setSnapshot({ ref, row, problem }));
   }, [links, ref]);
   const done = row && isTaskCheckCharDone(row.status, stateManager.app);
   const change = async (mode: 'toggle' | 'edit') => {
@@ -28,7 +32,10 @@ export const BoundTask = memo(function BoundTask({item, isStatic}: {item: Item; 
     finally { setBusy(false); }
   };
   const open = () => links.goToSource(ref);
-  const note = ref.path.split('/').pop().slice(0, -3);
+  const canOpen = row !== undefined && problem !== 'unavailable' && problem !== 'board';
+  const note = ref.path.slice(0, -3);
+  const location = ref.path + (row ? ' · строка ' + (row.number + 1) : ' · ^' + ref.blockId);
+  const sourceAction = row ? 'Открыть в заметке' : 'Открыть заметку';
   const menu = (at: { x: number; y: number }) => {
     if (isStatic) return;
     const actions = new Menu();
@@ -46,6 +53,9 @@ export const BoundTask = memo(function BoundTask({item, isStatic}: {item: Item; 
           columns.showAtPosition(at);
         }));
       }
+      actions.addSeparator();
+    } else if (canOpen) {
+      actions.addItem(entry => entry.setTitle(sourceAction).setIcon('file-text').onClick(open));
       actions.addSeparator();
     }
     actions.addItem(entry => entry.setTitle('Отвязать от доски').setIcon('unlink').onClick(() => links.unlink(stateManager.file, ref)));
@@ -69,13 +79,14 @@ export const BoundTask = memo(function BoundTask({item, isStatic}: {item: Item; 
                 disabled={!!isStatic || busy} onClick={() => void change('edit')}>{title}</button>
             </div>
           ) : <div className="kanban-bound-task__missing" role="status">{row === undefined ?
-            'Открываем задачу…' : 'Задача не найдена. Проверьте заметку или снимите связь.'}</div>}
+            'Открываем задачу…' : sourceProblemText(problem ?? 'missing', ref.blockId)}</div>}
           <div className="kanban-bound-task__meta" data-ignore-drag={true}>
             {title !== clean && tags?.map((tag, i) => <span className="kanban-bound-task__tag" key={i}>{tag}</span>)}
             {due && <time dateTime={due[1]} aria-label={'Срок · ' + due[1]}><Icon name="calendar-days" />{due[1].split('-').reverse().join('.')}</time>}
-            <button type="button" className="kanban-bound-task__source" title={ref.path}
-              aria-label={'Открыть в заметке · ' + ref.path} onClick={open} disabled={!!isStatic || !row}>
-              <Icon name="link" /><span>{note}</span>
+            <button type="button" className="kanban-bound-task__source" title={location}
+              aria-label={sourceAction + ' · ' + location} onClick={open} disabled={!!isStatic || !canOpen}>
+              <Icon name="link" /><span className="kanban-bound-task__path">{note}</span>
+              {row && <span className="kanban-bound-task__line">стр. {row.number + 1}</span>}
             </button>
           </div>
         </div>

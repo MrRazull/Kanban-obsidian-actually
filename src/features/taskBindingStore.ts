@@ -2,11 +2,12 @@ import { TFile } from 'obsidian';
 import type KanbanPlugin from '../main';
 import { TaskBindingIndex, refKey } from './taskBindingIndex';
 import type { TaskBindingRef } from './taskBindingRef';
-import { readSourceTasks, SourceTask } from './taskBindingSource';
+import { readSourceTasks, SourceProblem, SourceTask } from './taskBindingSource';
 
-type Listener = (row: SourceTask | null) => void;
+type Listener = (row: SourceTask | null, problem?: SourceProblem) => void;
 type SourceView = {
   rows: Map<string, SourceTask | null>;
+  problems: Map<string, SourceProblem>;
   listeners: Map<string, Set<Listener>>;
   revision: number;
   queued: boolean;
@@ -31,6 +32,7 @@ export class TaskBindingStore {
       if (!this.active) return;
       if (cache.frontmatter?.['kanban-plugin']) {
         this.index.update(file.path, data);
+        if (this.views.has(file.path)) this.update(file.path, '', false, 'board');
         return;
       }
       this.index.remove(file.path);
@@ -72,7 +74,7 @@ export class TaskBindingStore {
 
   private forget(path: string) {
     this.index.remove(path);
-    if (this.views.has(path)) this.update(path, '', false);
+    if (this.views.has(path)) this.update(path, '', false, 'unavailable');
   }
 
   observeBoard(path: string, notify: () => void) {
@@ -89,14 +91,20 @@ export class TaskBindingStore {
     return this.views.get(ref.path)?.rows.get(ref.blockId);
   }
 
+  problem(ref: TaskBindingRef) {
+    return this.views.get(ref.path)?.problems.get(ref.blockId);
+  }
+
   watch(ref: TaskBindingRef, listener: Listener) {
     const { path, blockId } = ref;
     let view = this.views.get(path);
-    if (!view) this.views.set(path, view = { rows: new Map(), listeners: new Map(), revision: 0, queued: false });
+    if (!view) this.views.set(path, view = {
+      rows: new Map(), problems: new Map(), listeners: new Map(), revision: 0, queued: false
+    });
     let group = view.listeners.get(blockId);
     if (!group) view.listeners.set(blockId, group = new Set());
     group.add(listener);
-    if (view.rows.has(blockId)) listener(view.rows.get(blockId));
+    if (view.rows.has(blockId)) listener(view.rows.get(blockId), view.problems.get(blockId));
     else if (!view.queued) {
       // Batch all cards from the same note mounted in one render.
       view.queued = true;
@@ -104,21 +112,31 @@ export class TaskBindingStore {
         if (this.views.get(path) !== view) return;
         view.queued = false;
         const generation = ++view.revision;
-        const file = this.plugin.app.vault.getFileByPath(path);
-        const load = file ? this.plugin.app.vault.cachedRead(file) : Promise.resolve('');
-        void load.catch(() => '').then(text => {
-          if (this.views.get(path) === view && generation === view.revision) this.update(path, text, false);
+        const { vault, metadataCache } = this.plugin.app;
+        const file = vault.getFileByPath(path);
+        const load = file?.path === path ? vault.cachedRead(file) : Promise.resolve(null);
+        void load.catch(() => null).then(text => {
+          if (this.views.get(path) !== view || generation !== view.revision) return;
+          const problem = !file || file.path !== path || vault.getFileByPath(path) !== file
+            ? 'unavailable'
+            : metadataCache.getFileCache(file)?.frontmatter?.['kanban-plugin']
+              ? 'board' : text === null ? 'unreadable' : undefined;
+          this.update(path, text ?? '', false, problem);
         });
       });
     }
     return () => {
       group.delete(listener);
-      if (!group.size) { view.listeners.delete(blockId); view.rows.delete(blockId); }
+      if (!group.size) {
+        view.listeners.delete(blockId);
+        view.rows.delete(blockId);
+        view.problems.delete(blockId);
+      }
       if (!view.listeners.size) this.views.delete(path);
     };
   }
 
-  update(path: string, text: string, changed: boolean) {
+  update(path: string, text: string, changed: boolean, unavailable?: SourceProblem) {
     const view = this.views.get(path);
     const settings = this.plugin.settings;
     const auto = changed && settings['task-link-auto'] && settings['task-link-board'];
@@ -128,12 +146,14 @@ export class TaskBindingStore {
       if (this.index.targets({path, blockId})?.has(auto)) ids.add(blockId);
     });
     if (!ids.size) return;
-    const rows = readSourceTasks(text, ids);
+    const problems = new Map<string, SourceProblem>();
+    const rows = readSourceTasks(unavailable ? '' : text, ids, problems);
     const touched = new Set<string>();
     const forAuto = new Map<string, SourceTask>();
     if (view) view.revision++;
     for (const blockId of ids) {
       const current = rows.get(blockId) || null;
+      const problem = current ? undefined : unavailable ?? problems.get(blockId) ?? 'missing';
       const previous = view?.rows.get(blockId);
       const boards = this.index.targets({path,blockId});
       if (auto && current && boards?.has(auto)) {
@@ -144,10 +164,15 @@ export class TaskBindingStore {
           this.lastStatus.set(key, current.status);
         }
       }
-      if (!view?.listeners.has(blockId) || (previous !== undefined && current?.line === previous?.line)) continue;
+      if (!view?.listeners.has(blockId)) continue;
+      const sameText = previous !== undefined && current?.line === previous?.line;
+      if (sameText && current?.number === previous?.number && view.problems.get(blockId) === problem) continue;
       view.rows.set(blockId, current);
-      view.listeners.get(blockId).forEach(notify => notify(current));
-      boards?.forEach(board => touched.add(board));
+      if (problem) view.problems.set(blockId, problem);
+      else view.problems.delete(blockId);
+      view.listeners.get(blockId).forEach(notify => notify(current, problem));
+      // Position and diagnostics affect the card label, not board grouping or filters.
+      if (!sameText) boards?.forEach(board => touched.add(board));
     }
     touched.forEach(board => this.changedBoards.get(board)?.forEach(notify => notify()));
     if (forAuto.size && auto) this.onSource(auto, path, forAuto);

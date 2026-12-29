@@ -4,8 +4,11 @@ import type KanbanPlugin from '../main';
 import { getTasksPlugin, isTaskCheckCharDone } from '../parsers/helpers/inlineMetadata';
 import { TaskBindingStore } from './taskBindingStore';
 import { bindingTitle, itemBinding, makeBindingItem, TaskBindingRef } from './taskBindingRef';
-import { applyTaskEdit, autoLane, parseTaskLine, readSourceTasks, replaceLine, selectSourceTask, SourceTask, taskId } from './taskBindingSource';
-import { pickTaskBinding } from './taskBindingPicker';
+import {
+  applyTaskEdit, autoLane, parseTaskLine, readSourceTasks, replaceLine, selectSourceTask,
+  SourceProblem, sourceProblemText, SourceTask, taskId,
+} from './taskBindingSource';
+import { pickLinkedBoard, pickTaskBinding } from './taskBindingPicker';
 
 function matches(item: Item, ref: TaskBindingRef) {
   const found = itemBinding(item);
@@ -92,17 +95,53 @@ export class TaskBindings {
   async open(path: string, line: string) {
     const blockId = taskId(line);
     if (!blockId) return false;
-    return this.openRef({path, blockId});
+    return this.openRef({path, blockId}, line);
   }
 
-  private async openRef(ref: TaskBindingRef) {
+  private async readSource(ref: TaskBindingRef, file: TFile) {
+    const { vault, metadataCache } = this.plugin.app;
+    const text = await vault.read(file).catch(() => {
+      throw new Error(sourceProblemText('unreadable', ref.blockId));
+    });
+    this.check(file, ref.path);
+    if (metadataCache.getFileCache(file)?.frontmatter?.['kanban-plugin']) {
+      throw new Error(sourceProblemText('board', ref.blockId));
+    }
+    const problems = new Map<string, SourceProblem>();
+    const row = readSourceTasks(text, new Set([ref.blockId]), problems).get(ref.blockId);
+    return { row, problem: problems.get(ref.blockId) ?? 'missing' };
+  }
+
+  private async openRef(ref: TaskBindingRef, expectedLine?: string): Promise<boolean | null> {
     const targets = this.store.index.targets(ref);
-    if (!targets || targets.size !== 1) return false;
-    const file = this.file(targets.values().next().value);
+    if (!targets?.size) return false;
+    const source = this.file(ref.path);
+    const files = new Map([...targets].map(path => [path, this.file(path)] as const));
+    const multiple = files.size > 1;
+    let path = files.keys().next().value;
+    if (multiple) {
+      const { row } = await this.readSource(ref, source);
+      if (!row || (expectedLine !== undefined && row.line !== expectedLine)) return false;
+      path = await pickLinkedBoard(this.plugin, { path: ref.path, task: row }, [...files.keys()]);
+      if (path === null) return null;
+      expectedLine = row.line;
+    }
+    const file = files.get(path);
+    // Both the chosen file and its binding may have changed while the picker was open.
+    const valid = () => {
+      this.check(source, ref.path);
+      this.check(file, path);
+      const current = this.store.index.targets(ref);
+      return current?.has(path) && (multiple || current.size === 1);
+    };
+    if (!file || !valid()) return false;
     const { board } = await this.plugin.runtime.readBoard(file);
     const card = locate(board, ref);
-    return !!card && this.plugin.runtime.openLocatedCard(file, card.item.id,
-      current => locate(current, ref)?.item.id === card.item.id);
+    if (!card || !valid()) return false;
+    const { row } = await this.readSource(ref, source);
+    if (!row || (expectedLine !== undefined && row.line !== expectedLine) || !valid()) return false;
+    return this.plugin.runtime.openLocatedCard(file, card.item.id,
+      current => valid() && locate(current, ref)?.item.id === card.item.id);
   }
 
   async link(path: string, line: string, lineNumber: number) {
@@ -110,7 +149,7 @@ export class TaskBindings {
     this.linking = true;
     try {
       await this.store.ready();
-      if (this.canOpen(path, line)) return await this.open(path, line);
+      if (this.canOpen(path, line)) return (await this.open(path, line)) === true;
       if (!this.canLink(path, line)) throw new Error('Выберите задачу в обычной заметке.');
       const source = this.file(path);
       const { vault } = this.plugin.app;
@@ -119,12 +158,14 @@ export class TaskBindings {
       const ref = { path, blockId: task.blockId || 'kt-' + crypto.randomUUID().replace(/-/g, '').slice(0, 16) };
       try { bindingTitle(ref); }
       catch { throw new Error('В пути заметки есть символы, несовместимые со ссылкой Obsidian. Проверьте имя файла.'); }
-      const target = await pickTaskBinding(this.plugin, task.title);
+      const target = await pickTaskBinding(this.plugin, { path, task });
       if (!target) return false;
-      const destination = this.file(target.path);
+      const destination = target.file;
+      this.check(destination, target.path);
+      this.check(source, path);
       const manager = await this.plugin.getBoardManager(destination);
       this.check(source, path);
-      if (this.canOpen(path, line)) return await this.open(path, line);
+      if (this.canOpen(path, line)) return (await this.open(path, line)) === true;
       const validate = (board: Board) => {
         this.check(destination, target.path);
         this.check(source, path);
@@ -184,11 +225,12 @@ export class TaskBindings {
   async goToSource(ref: TaskBindingRef) {
     try {
       const file = this.file(ref.path);
-      const text = await this.plugin.app.vault.cachedRead(file);
-      if (!readSourceTasks(text, new Set([ref.blockId])).get(ref.blockId)) {
-        throw new Error('В заметке не найден уникальный блок задачи. Проверьте ссылку.');
-      }
-      await this.plugin.app.workspace.getLeaf('tab').openFile(file, {eState: { subpath: '#^' + ref.blockId }});
+      const { row, problem } = await this.readSource(ref, file);
+      // The metadata cache can point at an earlier row or one of several duplicate IDs.
+      // Open the file alone for manual inspection when there is no unique checkbox.
+      await this.plugin.app.workspace.getLeaf('tab').openFile(file,
+        row ? { active: true, eState: { line: row.number } } : { active: true });
+      if (!row) new Notice(sourceProblemText(problem, ref.blockId));
     } catch (e) { warn(e); }
   }
 

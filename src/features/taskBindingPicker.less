@@ -1,4 +1,5 @@
-.modal.kanban-task-binding-modal {
+.modal.kanban-task-binding-modal,
+.modal.kanban-linked-boards-modal {
   width: min(440px, 94vw);
 
   .modal-content {
@@ -8,16 +9,49 @@
     min-width: 0;
   }
 
-  .kanban-binding-title {
+  .kanban-binding-preview {
     color: var(--text-normal);
     background-color: var(--background-secondary);
     border-radius: 8px;
     padding: 10px 12px;
+    overflow-wrap: anywhere;
+    line-height: 1.45;
+  }
+
+  .kanban-binding-title {
     font-weight: var(--font-medium, 500);
     max-height: 6.5em;
     overflow-y: auto;
+  }
+
+  .kanban-binding-source {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    justify-content: space-between;
+    margin-top: 5px;
+    color: var(--text-muted);
+    font-size: var(--font-ui-small);
+    > span:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  }
+
+  .kanban-linked-boards {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  button.kanban-linked-board {
+    display: block;
+    width: 100%;
+    height: auto;
+    padding: 9px 12px;
+    text-align: start;
+    white-space: normal;
+    line-height: 1.4;
     overflow-wrap: anywhere;
-    line-height: 1.45;
+    border: 1px solid var(--background-modifier-border);
+    cursor: pointer;
   }
 
   .kanban-binding-help,

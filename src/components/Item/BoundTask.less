@@ -20,9 +20,14 @@
   &__tag { color: var(--tag-color); background: var(--tag-background); padding: 2px 8px; border-radius: var(--tag-radius); overflow-wrap: anywhere; }
   &__meta svg { width: 14px; height: 14px; }
   &__meta time { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  button.kanban-bound-task__source { max-width: 100%; color: var(--text-accent); }
-  button.kanban-bound-task__source > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button.kanban-bound-task__source {
+    max-width: 100%; color: var(--text-accent); white-space: normal; line-height: 1.4;
+    &:disabled { cursor: default; color: var(--text-muted); }
+    > svg { flex: 0 0 14px; }
+  }
+  &__path { min-width: 0; overflow-wrap: anywhere; }
+  &__line { flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--text-muted); }
   button.kanban-bound-task__menu { flex: 0 0 26px; width: 26px; height: 26px; color: var(--text-muted); }
   button:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
-  &__missing { color: var(--text-muted); font-size: var(--font-ui-small); }
+  &__missing { color: var(--text-muted); font-size: var(--font-ui-small); overflow-wrap: anywhere; }
 }

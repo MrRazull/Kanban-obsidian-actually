@@ -20,15 +20,35 @@ export function taskId(line: string) {
   return /[ \t]\^([a-zA-Z0-9-]+)[ \t]*$/.exec(line)?.[1];
 }
 
+export type SourceProblem = 'missing' | 'duplicate' | 'invalid' | 'unavailable' | 'unreadable' | 'board';
+
+export function sourceProblemText(problem: SourceProblem, id: string) {
+  switch (problem) {
+    case 'duplicate': return 'Идентификатор ^' + id + ' повторяется. Проверьте заметку.';
+    case 'invalid': return 'У блока ^' + id + ' нет доступного чекбокса. Проверьте заметку.';
+    case 'unavailable': return 'Заметка не найдена. Проверьте путь или снимите связь.';
+    case 'unreadable': return 'Не удалось прочитать заметку. Попробуйте открыть её снова.';
+    case 'board': return 'Вместо заметки по этому пути открывается доска. Проверьте связь.';
+    case 'missing': return 'Блок ^' + id + ' не найден. Проверьте заметку или снимите связь.';
+  }
+}
+
 // Respect fenced examples, frontmatter and comments. Only keep requested IDs.
 // null means the anchor occurred more than once or was on a non-task block.
-export function readSourceTasks(text: string, wanted: ReadonlySet<string>) {
+export function readSourceTasks(
+  text: string,
+  wanted: ReadonlySet<string>,
+  problems?: Map<string, SourceProblem>
+) {
   const found = new Map<string, SourceTask | null>();
   walk(text, (line, number, active) => {
     if (!line.includes('^')) return;
     const id = taskId(line) || (/^[ \t]*\^([a-zA-Z0-9-]+)[ \t]*$/.exec(line)?.[1]);
     if (id && wanted.has(id)) {
-      found.set(id, active && !found.has(id) ? parseTaskLine(line, number) : null);
+      const duplicate = found.has(id);
+      const task = active && !duplicate ? parseTaskLine(line, number) : null;
+      if (!task) problems?.set(id, duplicate ? 'duplicate' : 'invalid');
+      found.set(id, task);
     }
   });
   return found;

@@ -1,4 +1,4 @@
-import { Modal, Platform } from 'obsidian';
+import { Modal, Platform, type TFile } from 'obsidian';
 
 import type KanbanPlugin from '../main';
 import {
@@ -7,20 +7,31 @@ import {
   bindingLanes,
   bindingOption,
 } from '../settings/taskBindingSettings';
+import type { SourceTask } from './taskBindingSource';
 
-type BindingTarget = { path: string; lane: string; laneIndex: number };
+type BindingTarget = { path: string; file: TFile; lane: string; laneIndex: number };
+type BindingSource = { path: string; task: SourceTask };
+
+function showSource(body: HTMLElement, { path, task }: BindingSource) {
+  const preview = body.createDiv({ cls: 'kanban-binding-preview' });
+  preview.createDiv({ cls: 'kanban-binding-title', text: task.title.trim() || 'Задача без названия' });
+  const source = preview.createDiv({ cls: 'kanban-binding-source' });
+  source.createSpan({ text: path });
+  source.createSpan({ text: 'строка ' + (task.number + 1) });
+}
 
 /** No source or board writes here. The caller rechecks the chosen column at commit time. */
 export function pickTaskBinding(
   plugin: KanbanPlugin,
-  title: string
+  source: BindingSource
 ): Promise<BindingTarget | null> {
-  return new Promise((resolve) => new TaskBindingPicker(plugin, title, resolve).open());
+  return new Promise((resolve) => new TaskBindingPicker(plugin, source, resolve).open());
 }
 
 class TaskBindingPicker extends Modal {
   private result: BindingTarget | null = null;
   private revision = 0;
+  private boardFile: TFile | null = null;
   private lanes: BindingLane[] = [];
   private board: HTMLSelectElement;
   private lane: HTMLSelectElement;
@@ -30,7 +41,7 @@ class TaskBindingPicker extends Modal {
 
   constructor(
     private plugin: KanbanPlugin,
-    private taskTitle: string,
+    private source: BindingSource,
     private finish: (result: BindingTarget | null) => void
   ) {
     super(plugin.app);
@@ -47,10 +58,7 @@ class TaskBindingPicker extends Modal {
   onOpen() {
     this.setTitle('Привязать задачу к доске');
     const body = this.contentEl;
-    body.createDiv({
-      cls: 'kanban-binding-title',
-      text: this.taskTitle.trim() || 'Задача без названия',
-    });
+    showSource(body, this.source);
     body.createEl('p', {
       cls: 'kanban-binding-help',
       text: 'Задача останется в исходной заметке. На доске появится связанная карточка.',
@@ -118,14 +126,21 @@ class TaskBindingPicker extends Modal {
     this.confirm.disabled = true;
     this.retry.hidden = true;
     this.lanes = [];
+    this.boardFile = null;
     this.lane.empty();
     this.lane.disabled = true;
     bindingOption(this.lane, '', path ? 'Загрузка…' : 'Сначала выберите доску');
     this.status.setText('');
     if (!path) return;
     try {
+      const { vault } = this.plugin.app;
+      const file = vault.getFileByPath(path);
       const loaded = await bindingLanes(this.plugin, path, true);
       if (token !== this.revision) return;
+      if (!file || file.path !== path || vault.getFileByPath(path) !== file) {
+        throw new Error('Доска изменилась.');
+      }
+      this.boardFile = file;
       this.lanes = loaded;
       this.lane.empty();
       const saved =
@@ -162,9 +177,9 @@ class TaskBindingPicker extends Modal {
 
   private submit() {
     const lane = this.selected();
-    if (this.confirm.disabled || !lane || !this.board.value) return;
+    if (this.confirm.disabled || !lane || !this.board.value || !this.boardFile) return;
     this.confirm.disabled = true;
-    this.result = { path: this.board.value, lane: lane.name, laneIndex: lane.index };
+    this.result = { path: this.board.value, file: this.boardFile, lane: lane.name, laneIndex: lane.index };
     this.close();
   }
 
@@ -173,4 +188,54 @@ class TaskBindingPicker extends Modal {
     this.contentEl.empty();
     this.finish(this.result);
   }
+}
+
+/** Navigation only. A path is selected exclusively by activating its own button. */
+export function pickLinkedBoard(
+  plugin: KanbanPlugin,
+  source: BindingSource,
+  paths: string[]
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    class LinkedBoards extends Modal {
+      private picked: string | null = null;
+
+      onOpen() {
+        this.modalEl.addClass('kanban-linked-boards-modal');
+        this.setTitle('На какой доске открыть задачу?');
+        showSource(this.contentEl, source);
+        const list = this.contentEl.createDiv({
+          cls: 'kanban-linked-boards',
+          attr: { role: 'group', 'aria-label': 'Связанные доски' },
+        });
+        const { compare } = new Intl.Collator('ru', { numeric: true });
+        for (const path of paths.slice().sort(compare)) {
+          const button = list.createEl('button', {
+            cls: 'kanban-linked-board',
+            attr: { type: 'button', 'data-path': path },
+            text: path,
+          });
+          button.addEventListener('click', () => {
+            this.picked = path;
+            this.close();
+          });
+        }
+        const footer = this.contentEl.createDiv({ cls: 'kanban-binding-actions' });
+        const cancel = footer.createEl('button', { text: 'Отмена', attr: { type: 'button' } });
+        cancel.addEventListener('click', () => this.close());
+        this.scope.register([], 'Escape', () => {
+          this.close();
+          return false;
+        });
+        list.querySelector('button')?.focus();
+      }
+
+      onClose() {
+        this.contentEl.empty();
+        resolve(this.picked);
+      }
+    }
+
+    new LinkedBoards(plugin.app).open();
+  });
 }

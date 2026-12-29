@@ -40,25 +40,29 @@ export function createCardNavigation(plugin: KanbanPlugin) {
     return plugin.app.metadataCache.getFileCache(file)?.frontmatter?.['kanban-plugin'] ? file : null;
   };
 
+  // Tasks can distinguish closing a board picker from a stale or ambiguous source.
+  const openWithResult = async (path: string, line: string): Promise<boolean | null> => {
+    try {
+      if (plugin.taskBindings?.canOpen(path, line)) return await plugin.taskBindings.open(path, line);
+      const file = boardFile(path, line);
+      if (!file) return false;
+      const { board } = await plugin.runtime.readBoard(file);
+      const item = findBoardTask(board, line);
+      if (!item || boardFile(path, line) !== file) return false;
+      return await plugin.runtime.openLocatedCard(file, item.id, (fresh) =>
+        boardFile(path, line) === file && findBoardTask(fresh, line)?.id === item.id
+      );
+    } catch {
+      return false;
+    }
+  };
+
   return {
     canOpen: (path: string, line: string) =>
       !!plugin.taskBindings?.canOpen(path, line) || !!boardFile(path, line),
     canLink: (path: string, line: string) => !!plugin.taskBindings?.canLink(path, line),
     link: (path: string, line: string, lineNumber: number) => plugin.taskBindings.link(path, line, lineNumber),
-    async open(path: string, line: string): Promise<boolean> {
-      try {
-        if (plugin.taskBindings?.canOpen(path, line)) return plugin.taskBindings.open(path, line);
-        const file = boardFile(path, line);
-        if (!file) return false;
-        const { board } = await plugin.runtime.readBoard(file);
-        const item = findBoardTask(board, line);
-        if (!item || boardFile(path, line) !== file) return false;
-        return await plugin.runtime.openLocatedCard(file, item.id, (fresh) =>
-          boardFile(path, line) === file && findBoardTask(fresh, line)?.id === item.id
-        );
-      } catch {
-        return false;
-      }
-    },
+    openWithResult,
+    open: async (path: string, line: string) => (await openWithResult(path, line)) === true,
   };
 }

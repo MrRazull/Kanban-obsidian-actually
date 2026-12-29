@@ -27,6 +27,21 @@ test('existing block ID is separate from Tasks dependency and due date', () => {
   assert.equal(task.title, 'Запросить 🆔 a1 ⛔ b2 📅 2026-12-25');
   assert.equal(task.blockId,'my-anchor');
 });
+
+test('one scan separates duplicates, non-tasks, missing anchors and valid tasks in a cumulative note', () => {
+  const problems = new Map();
+  const rows = readSourceTasks([
+    'Заголовок', '- [ ] Повтор ^one', '- [x] Повтор ^one', 'Не задача ^two',
+    '~~~md', '- [ ] Пример ^three', '~~~', '- [ ] Повтор ^four', 'Другой блок ^unrelated',
+  ].join('\r\n'), new Set(['one', 'two', 'three', 'four', 'five']), problems);
+  assert.deepEqual([...problems], [['one', 'duplicate'], ['two', 'invalid'], ['three', 'invalid']]);
+  assert.equal(rows.get('four').number, 7);
+  assert.equal(rows.get('five'), undefined);
+  for (const id of problems.keys()) {
+    assert.equal(rows.get(id), null);
+    assert.throws(() => applyTaskEdit('Обычный блок ^' + id, parseTaskLine('- [ ] Повтор ^' + id), '- [x] Повтор ^' + id));
+  }
+});
 test('external insertion is safe; concurrent edits, deleted block, malformed API output are rejected', () => {
   const line = '- [ ] Сверить сроки ^one', newLine = '- [x] Сверить сроки ✅ 2026-12-13 ^one';
   const row = parseTaskLine(line);

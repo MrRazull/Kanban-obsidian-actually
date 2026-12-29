@@ -6,6 +6,45 @@ import { describeSubtasks, toggleSubtaskLine } from './.build/subtasks.js';
 
 const components = await loadComponents();
 
+test('a linked card identifies the source folder and human line, while a broken anchor permits only note navigation', async () => {
+  const source = 'Записи/Регулярные встречи/План';
+  const row = {status:' ', title:'Проверить', number:41};
+  for (const [problem, message, enabled] of [
+    [undefined, null, true], ['missing', /не найден/, true], ['duplicate', /повторяется/, true],
+    ['invalid', /чекбокса/, true], ['unavailable', /не найдена/, false], ['board', /доска/, false],
+  ]) {
+    const f = fixture();
+    const item = card('linked', '[kanban-task:: [[' + source + '#^id]]]');
+    item.data.taskBinding = true;
+    const opened = [];
+    f.view.plugin.taskBindings = {
+      store: { current: () => problem ? null : row, problem: () => problem },
+      goToSource: ref => opened.push(ref),
+    };
+    const wrapper = components.DraggableItem({item, itemIndex:0});
+    const inner = nodes(wrapper, node => typeof node.type === 'function' && node.props.item === item)[0];
+    assert.ok(inner, 'the draggable item must render a bound task component');
+    const content = inner.type(inner.props);
+    const find = cls => nodes(content, node => node.props?.className === 'kanban-bound-task__' + cls);
+    const sourceButton = find('source')[0];
+    assert.equal(find('path')[0].props.children, source);
+    assert.equal(sourceButton.props.disabled, !enabled);
+    assert.equal(find('title').length, problem ? 0 : 1);
+    assert.equal(nodes(content, node => node.type === 'input').length, problem ? 0 : 1);
+    if (problem) {
+      assert.match(find('missing')[0].props.children, message);
+      assert.equal(find('line').length, 0);
+    } else {
+      assert.match(sourceButton.props['aria-label'], /План\.md · строка 42/);
+      assert.equal(find('line')[0].props.children.join(''), 'стр. 42');
+    }
+    if (enabled) {
+      await sourceButton.props.onClick();
+      assert.deepEqual(opened, [{path:source+'.md', blockId:'id'}]);
+    }
+  }
+});
+
 test('board style class is limited to the selected non-classic variant', () => {
   const rootClass = (style) => {
     const settings = style === undefined ? {} : { 'board-style': style };
