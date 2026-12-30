@@ -8,6 +8,7 @@ import { useContext, useEffect, useLayoutEffect, useRef } from 'preact/compat';
 
 import { isTasksQueryDateControl } from '../../helpers/workspaceNotePreview';
 import { KanbanContext } from '../context';
+import { meetingAnchorChange } from './meetingAnchorChange';
 import { decorateWorkspaceTasksPreview } from './workspaceTasksPreview';
 
 interface LiveEditorProps {
@@ -184,7 +185,7 @@ export function BoardNoteLiveEditor(props: LiveEditorProps) {
         if (current !== value) {
           changes.changes = appendedTask
             ? { from: current.length, insert: value.slice(current.length) }
-            : { from: 0, to: current.length, insert: value };
+            : meetingAnchorChange(current, value) ?? { from: 0, to: current.length, insert: value };
           if (appendedTask) changes.selection = { anchor: value.length };
         }
         if (locked !== nextLocked) {

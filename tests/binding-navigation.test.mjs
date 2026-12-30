@@ -118,6 +118,108 @@ test('linking previews the exact source occurrence and cancellation makes no cha
   assert.equal(f.calls.writes, 0);
 });
 
+function meetingFixture(task = '- [ ] Проверить смету') {
+  const f = fixture([one, two]);
+  const note = '## Встреча 12.12.2026\r\n' + task + '\r\n';
+  f.doc.text = note;
+  f.files.get(one).basename = 'План';
+  const board = { children: [{data: {title: 'Новые'}, children: []}], data: { archive: [] } };
+  const manager = {
+    state: board, parser: {newItem: () => ({id:'new-card'})},
+    transact: async apply => {
+      const next = apply(manager.state);
+      if (f.failSave) return false;
+      f.calls.writes++;
+      manager.state = next;
+      f.boards.set(one, next);
+      f.links.store.index.update(one, '- ' + next.children[0].children[0].data.titleRaw);
+      return true;
+    },
+  };
+  f.plugin.getBoardManager = async file => {
+    assert.equal(file, f.files.get(one));
+    return manager;
+  };
+  f.app.vault.process = async (file, edit) => {
+    assert.equal(file, f.doc);
+    file.text = edit(file.text);
+    f.calls.writes++;
+    return file.text;
+  };
+  const anchored = [];
+  const options = {
+    file: f.doc, preferredBoard: one,
+    beforeWrite: text => { assert.equal(text, note); if (f.busy) throw new Error('Несохранённый черновик'); },
+    onAnchored: (before, after) => anchored.push([before, after]),
+  };
+  const start = () => f.links.link(source, task, 1, options);
+  return Object.assign(f, {note, manager, start, anchored});
+}
+
+test('meeting link explains a new block id, preselects the current board and reopens without a second write', async () => {
+  const f = meetingFixture();
+  f.plugin.settings['task-link-board'] = two;
+  const pending = f.start();
+  await tick();
+  assert.equal(f.app.dialog.board.value, one);
+  assert.match(f.find('kanban-binding-help')[0].children[0].text, /\^kt-/);
+  assert.equal(f.calls.writes, 0);
+  f.find('mod-cta')[0].handlers.click();
+  assert.equal(await pending, true);
+  assert.match(f.doc.text, /смету \^kt-[a-f0-9]{16}\r\n$/);
+  assert.deepEqual(f.anchored, [[f.note, f.doc.text]]);
+  assert.equal(f.manager.state.children[0].children.length, 1);
+  assert.equal(f.calls.writes, 2);
+  assert.equal(await f.links.link(source, f.doc.text.split('\r\n')[1], 1), true);
+  assert.equal(f.calls.writes, 2);
+  assert.deepEqual(f.calls.cards, [[one, 'new-card'], [one, 'new-card']]);
+});
+
+test('meeting with existing id keeps the exact source line and aborts on changed context', async () => {
+  for (const change of [true, false]) {
+    const f = meetingFixture('- [ ] Шаг ^existing');
+    const pending = f.start();
+    await tick();
+    assert.match(f.find('kanban-binding-help')[0].children[0].text, /\^existing/);
+    if (change) f.doc.text = f.doc.text.replace('12.12', '13.12');
+    f.find('mod-cta')[0].handlers.click();
+    assert.equal(await pending, !change);
+    assert.equal(f.calls.writes, change ? 0 : 1);
+    assert.deepEqual(f.anchored, []);
+    assert.equal(f.doc.text, change ? f.note.replace('12.12', '13.12') : f.note);
+  }
+});
+
+test('meeting dismissal, concurrent draft or rollback never publishes a marker to the live editor', async () => {
+  for (const action of ['cancel', 'edit', 'rollback']) {
+    const f = meetingFixture();
+    const pending = f.start();
+    await tick();
+    f.busy = action === 'edit';
+    f.failSave = action === 'rollback';
+    if (action === 'cancel') f.app.dialog.keys.Escape();
+    else f.find('mod-cta')[0].handlers.click();
+    assert.equal(await pending, false);
+    assert.equal(f.doc.text, f.note);
+    assert.equal(f.calls.writes, action === 'rollback' ? 2 : 0);
+    assert.equal(f.manager.state.children[0].children.length, 0);
+    assert.deepEqual(f.anchored, []);
+  }
+});
+
+test('a meeting item updates its button only while its exact reference is observed', () => {
+  const f = fixture();
+  const seen = [];
+  const index = f.links.store.index;
+  const stop = index.observe(ref, () => seen.push(f.links.canOpen(source, line)));
+  index.update(two, '- [kanban-task:: [[Записи/Отдел/План#^another]]]');
+  index.remove(one);
+  index.update(one, '- ' + bindingData(ref).titleRaw);
+  stop();
+  index.remove(one);
+  assert.deepEqual(seen, [false, true]);
+});
+
 test('same board names in different folders require a choice and only the selected board is read', async () => {
   const f = fixture([two, one]);
   assert.equal(f.api.canOpen(source, line), true);

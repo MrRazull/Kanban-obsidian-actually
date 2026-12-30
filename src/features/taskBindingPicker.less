@@ -67,6 +67,12 @@
     display: none;
   }
 
+  .kanban-binding-help p {
+    margin: 0;
+    overflow-wrap: anywhere;
+    & + p { margin-top: 5px; }
+  }
+
   .kanban-binding-field {
     display: grid;
     gap: 6px;
@@ -117,6 +123,26 @@
     .kanban-binding-actions kbd { display: none; }
     :is(select,button) { min-height: 44px; }
   }
+}
+
+.kanban-plugin__workspace-layout button.kanban-past-meeting-bind {
+  min-height: 30px;
+  height: auto;
+  max-width: 100%;
+  padding: 5px 9px;
+  white-space: normal;
+  line-height: 1.3;
+  text-align: center;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  box-shadow: none;
+  font-size: var(--font-ui-small);
+  color: var(--text-accent);
+  background: var(--background-primary);
+  cursor: pointer;
+  &:hover:enabled { background: var(--background-modifier-hover); }
+  &:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+  &:disabled { cursor: default; opacity: .6; }
 }
 
 .kanban-task-link-settings {

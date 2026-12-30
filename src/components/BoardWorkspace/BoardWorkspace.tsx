@@ -512,6 +512,23 @@ export function BoardWorkspace({
   useEffect(() => {
     rebindDraftCards(view.app, boardFile, items);
   }, [boardFile, items, view.app]);
+  // A new block ID may have been written from the meeting panel while previewing the note.
+  useEffect(() => {
+    const file = workspaceNotePreview?.file;
+    if (!file || file !== selectedWorkspaceNote?.file) return;
+    const { vault } = view.app;
+    let revision = 0;
+    const ref = vault.on('modify', (changed) => {
+      if (changed !== file) return;
+      const request = ++revision;
+      void readWorkspaceNote(view.app, file).then((snapshot) => {
+        if (request !== revision) return;
+        setWorkspaceNotePreview((current) => current?.file === file && current.path === snapshot.path
+          ? { ...current, loading: false, text: workspaceNoteText(snapshot.markdown) } : current);
+      }).catch(() => undefined);
+    });
+    return () => { revision++; vault.offref(ref); };
+  }, [workspaceNotePreview?.file, selectedWorkspaceNote?.file, view.app]);
   useEffect(() => {
     for (const [key, request] of sourceRequests.current) {
       if (request.boardPath !== workspace.boardPath) sourceRequests.current.delete(key);

@@ -10,7 +10,7 @@ import {
 import type { SourceTask } from './taskBindingSource';
 
 type BindingTarget = { path: string; file: TFile; lane: string; laneIndex: number };
-type BindingSource = { path: string; task: SourceTask };
+type BindingSource = { path: string; task: SourceTask; preferredBoard?: string };
 
 function showSource(body: HTMLElement, { path, task }: BindingSource) {
   const preview = body.createDiv({ cls: 'kanban-binding-preview' });
@@ -59,9 +59,15 @@ class TaskBindingPicker extends Modal {
     this.setTitle('Привязать задачу к доске');
     const body = this.contentEl;
     showSource(body, this.source);
-    body.createEl('p', {
-      cls: 'kanban-binding-help',
-      text: 'Задача останется в исходной заметке. На доске появится связанная карточка.',
+    const help = body.createDiv({ cls: 'kanban-binding-help' });
+    const id = this.source.task.blockId;
+    help.createEl('p', {
+      text: id
+        ? 'В заметке уже есть идентификатор ^' + id + '. Строка останется без изменений.'
+        : 'К исходной строке добавится идентификатор блока ^kt-… для связи с доской.',
+    });
+    help.createEl('p', {
+      text: 'На доске появится карточка. Галочка в карточке и в заметке меняет одну и ту же задачу.',
     });
     this.board = this.field('Доска');
     this.lane = this.field('Колонка');
@@ -101,7 +107,7 @@ class TaskBindingPicker extends Modal {
     });
 
     const paths = bindingBoardPaths(this.plugin);
-    const saved = this.plugin.settings['task-link-board'];
+    const saved = this.source.preferredBoard || this.plugin.settings['task-link-board'];
     const initial = paths.includes(saved) ? saved : !saved && paths.length === 1 ? paths[0] : '';
     bindingOption(this.board, '', paths.length ? 'Выберите доску' : 'Нет доступных досок', true);
     for (const path of paths) bindingOption(this.board, path, path.replace(/\.md$/i, ''));

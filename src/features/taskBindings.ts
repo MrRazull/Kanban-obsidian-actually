@@ -47,6 +47,13 @@ function warn(e: unknown) {
   new Notice(e instanceof Error ? e.message : 'Не удалось сохранить связь с задачей.');
 }
 
+export interface MeetingBinding {
+  file: TFile;
+  preferredBoard: string;
+  beforeWrite(markdown: string): void;
+  onAnchored(before: string, after: string): void;
+}
+
 export class TaskBindings {
   readonly store: TaskBindingStore;
   private linking = false;
@@ -144,27 +151,31 @@ export class TaskBindings {
       current => valid() && locate(current, ref)?.item.id === card.item.id);
   }
 
-  async link(path: string, line: string, lineNumber: number) {
+  async link(path: string, line: string, lineNumber: number, meeting?: MeetingBinding) {
     if (this.linking) return false;
     this.linking = true;
     try {
       await this.store.ready();
+      if (meeting) this.check(meeting.file, path);
       if (this.canOpen(path, line)) return (await this.open(path, line)) === true;
       if (!this.canLink(path, line)) throw new Error('Выберите задачу в обычной заметке.');
       const source = this.file(path);
       const { vault } = this.plugin.app;
       const snapshot = await vault.read(source);
+      this.check(source, path);
+      meeting?.beforeWrite(snapshot);
       const task = selectSourceTask(snapshot, line, lineNumber);
       const ref = { path, blockId: task.blockId || 'kt-' + crypto.randomUUID().replace(/-/g, '').slice(0, 16) };
       try { bindingTitle(ref); }
       catch { throw new Error('В пути заметки есть символы, несовместимые со ссылкой Obsidian. Проверьте имя файла.'); }
-      const target = await pickTaskBinding(this.plugin, { path, task });
+      const target = await pickTaskBinding(this.plugin, { path, task, preferredBoard: meeting?.preferredBoard });
       if (!target) return false;
       const destination = target.file;
       this.check(destination, target.path);
       this.check(source, path);
       const manager = await this.plugin.getBoardManager(destination);
       this.check(source, path);
+      if (meeting) meeting.beforeWrite(snapshot);
       if (this.canOpen(path, line)) return (await this.open(path, line)) === true;
       const validate = (board: Board) => {
         this.check(destination, target.path);
@@ -187,10 +198,14 @@ export class TaskBindings {
             if (text !== snapshot || text.includes('^' + ref.blockId)) {
               throw new Error('Заметка изменилась. Повторите привязку.');
             }
+            meeting?.beforeWrite(text);
             return replaceLine(text, task, updatedLine);
           });
         } else {
-          selectSourceTask(await vault.read(source), task.line, task.number);
+          const current = await vault.read(source);
+          this.check(source, path);
+          if (meeting && current !== snapshot) throw new Error('Заметка изменилась. Повторите привязку.');
+          selectSourceTask(current, task.line, task.number);
         }
         const saved = await manager.transact(board => {
           validate(board);
@@ -212,6 +227,10 @@ export class TaskBindings {
           } catch { new Notice('Доска не сохранилась. Изменения в заметке сохранены, проверьте идентификатор блока.'); }
         }
         throw e;
+      }
+      if (meeting && anchored) {
+        try { meeting.onAnchored(snapshot, anchored); }
+        catch { new Notice('Связь создана. Откройте заметку заново, чтобы увидеть изменения.'); }
       }
       new Notice('Задача связана с доской «' + destination.basename + '» · ' + target.lane);
       try {

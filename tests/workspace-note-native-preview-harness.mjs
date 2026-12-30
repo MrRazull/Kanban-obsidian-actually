@@ -4,6 +4,7 @@ import path from 'node:path';
 const hookRuntime = `
   const hooks = () => globalThis.__workspaceNoteHooks;
   export const useContext = context => globalThis.__workspaceNoteContexts[context.name];
+  export const useMemo = fn => fn();
   export const useRef = initial => hooks().useRef(initial);
   export const useState = initial => hooks().useState(initial);
   export const useEffect = (effect, dependencies) => hooks().useEffect(effect, dependencies);
@@ -39,7 +40,20 @@ const stubs = {
       render(...args) { return globalThis.__workspaceNoteMarkdownRender(...args); }
     };
   `,
-  '../../helpers/workspaceNotes': `export const workspaceNoteText = snapshot => snapshot?.markdown ?? '';`,
+  '../../helpers/workspaceNotes': `
+    export const assertNativeMarkdownViewsMatch = app => {
+      if (app.unsavedNative) throw Object.assign(new Error('native editor'), { code: 'native-editor' });
+    };
+    export const workspaceNoteText = value => typeof value === 'string'
+      ? value.replace(/^\\uFEFF/, '').replace(/\\r\\n?/g, '\\n') : value?.markdown ?? '';
+    export const readWorkspaceNote = async (app, file) => {
+      const path = file.path;
+      const markdown = await app.vault.read(file);
+      if (app.vault.getAbstractFileByPath(path) !== file || file.path !== path) throw new Error('stale note');
+      return { file, path, markdown };
+    };
+  `,
+  './PastMeetingAction': `export const PastMeetingAction = 'PastMeetingAction';`,
   '../../lang/helpers': `export const t = value => value;`,
   '../context': `export const KanbanContext = { name: 'KanbanContext' };`,
   '../Icon/Icon': `export const Icon = 'Icon';`,

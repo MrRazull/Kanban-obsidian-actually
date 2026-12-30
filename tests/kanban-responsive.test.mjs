@@ -34,6 +34,7 @@ const { analysisCards, withCurrentStatuses } = await bundle('features/boardAnaly
 const { locateCards, confirmLocatedCard } = await bundle('helpers/cardReveal.ts');
 const { PromiseQueue, PromiseCapability } = await bundle('helpers/util.ts');
 const { getBoardWriteQueueState } = await bundle('helpers/boardWriteQueue.ts');
+const { meetingAnchorChange } = await bundle('components/BoardWorkspace/meetingAnchorChange.ts');
 const card = (id, text='test') => ({id,data:{title:text,titleRaw:text,checkChar:'v',metadata:{tags:[]}}});
 function fixture(cols=1, rows=1) {
   return {data:{settings:{},frontmatter:{'kanban-plugin':'board'}}, children:Array.from({length:cols},(_,i)=>({
@@ -164,6 +165,56 @@ test('empty selection performs no DOM queries and selection still tracks hidden 
   t.diagnostic('Six committed search changes without selection: 0 scans.');
 });
 
+test('adding a meeting anchor keeps the CodeMirror caret, prior undo and redo mapped to the original edit', async () => {
+  const { EditorState, Transaction } = await import('@codemirror/state');
+  const { history, undo, redo, undoDepth } = await import('@codemirror/commands');
+  const path = 'components/BoardWorkspace/BoardNoteLiveEditor.tsx';
+  const assignment = select(path, (n,tree) => ts.isBinaryExpression(n) &&
+    n.left.getText(tree) === 'syncEditor.current' && ts.isArrowFunction(n.right));
+  const anchor = ' ^kt-0123456789abcdef';
+  for (const suffix of ['', '  ', '\t']) {
+    const text = '# 2026-03-01\n- [ ] План' + suffix + '\n\nДругая строка';
+    const cm = {
+      state: EditorState.create({doc:text, extensions:[history()], selection:{anchor:text.length}}),
+      dispatch(spec) { this.state = this.state.update(spec).state; },
+    };
+    const syncEditor = {};
+    compile('let locked=false,synchronizing=false;'+assignment+';', {
+      syncEditor, cm, meetingAnchorChange, Transaction, sourcePath:'note.md',
+      latest:{current:{sourcePath:'note.md'}}, pendingTaskFocusRef:{current:false},
+    });
+    cm.dispatch({changes:{from:text.length,insert:'!'},selection:{anchor:text.length+1}});
+    assert.equal(undoDepth(cm.state), 1);
+    const linked = text.replace('План', 'План'+anchor);
+    syncEditor.current(linked+'!',false);
+    assert.equal(cm.state.doc.toString(), linked+'!');
+    assert.equal(cm.state.selection.main.anchor, linked.length+1);
+    assert.equal(undoDepth(cm.state), 1);
+    const command = fn => fn({state:cm.state, dispatch: tr => {cm.state = tr.state;}});
+    assert.equal(command(undo), true);
+    assert.equal(cm.state.doc.toString(), linked);
+    assert.equal(cm.state.selection.main.anchor, linked.length);
+    assert.equal(command(redo), true);
+    assert.equal(cm.state.doc.toString(), linked+'!');
+    syncEditor.current(text+'!',false);
+    assert.equal(cm.state.selection.main.anchor, text.length+1);
+    assert.equal(command(undo), true);
+    assert.equal(cm.state.doc.toString(), text);
+  }
+});
+
+test('ordinary editor synchronization is unaffected by unrelated or malformed marker-like edits', () => {
+  const id = ' ^kt-0123456789abcdef';
+  const original = '- [ ] Текст';
+  for (const [before, after] of [
+    ['Текст','Текст'+id], ['- [x] Закрыта','- [x] Закрыта'+id],
+    [original, original+' ^обычный'], [original, original+' ^kt-0123456789abcdeg'],
+    [original, '- [ ] '+id+'Текст'], [original, original+id+id],
+    [original+' ^old',original+' ^old'+id], [original, '- [ ] Текст\n- [ ] '],
+    [original+'\nA',original+id+'\nB'],
+  ]) assert.equal(meetingAnchorChange(before, after), undefined);
+});
+
 test('Markdown changes skip hidden CodeMirror, synchronize once on show and keep the lock', t=>{
   const path='components/BoardWorkspace/BoardNoteLiveEditor.tsx';
   const assignment=select(path,(n,tree)=>ts.isBinaryExpression(n)&&n.left.getText(tree)==='syncEditor.current'&&ts.isArrowFunction(n.right));
@@ -176,7 +227,7 @@ test('Markdown changes skip hidden CodeMirror, synchronize once on show and keep
   }};
   const syncEditor={};
   compile('let locked=false,synchronizing=false;'+assignment+';',{
-    syncEditor,cm,sourcePath:'note.md',latest:{current:{sourcePath:'note.md'}},Transaction:{addToHistory:{of:()=>false}},editable:{reconfigure:()=>({})},editability:v=>v,pendingTaskFocusRef:{current:false},
+    syncEditor,cm,meetingAnchorChange,sourcePath:'note.md',latest:{current:{sourcePath:'note.md'}},Transaction:{addToHistory:{of:()=>false}},editable:{reconfigure:()=>({})},editability:v=>v,pendingTaskFocusRef:{current:false},
   });
   const update=compile('return (visible,markdown,disabled)=>('+effect+')();',{syncEditor});
   let text=doc;

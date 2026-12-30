@@ -10,6 +10,7 @@ import { t } from '../../lang/helpers';
 import { KanbanContext } from '../context';
 import { Icon } from '../Icon/Icon';
 import { BoardNoteLiveEditor } from './BoardNoteLiveEditor';
+import { PastMeetings } from './PastMeetings';
 import { decorateWorkspaceTasksPreview } from './workspaceTasksPreview';
 
 const text = (key: string) => t(key as never) || key;
@@ -361,6 +362,8 @@ export function BoardNoteEditor({
   const [liveEditorUnavailable, setLiveEditorUnavailable] = useState(false);
   const [comparedDraftKey, setComparedDraftKey] = useState('');
   const selectedChoice = files.find((choice) => choice.path === selectedPath);
+  const savedSource = draft?.snapshot && draft.snapshot.path === selectedPath &&
+    draft.snapshot.file === selectedChoice?.file ? draft.snapshot.markdown : previewText;
   const hasUnsavedChanges = !!draft?.snapshot && draft.text !== workspaceNoteText(draft.snapshot.markdown);
   const isReconciling = draft?.textBeforeReconcile !== undefined && !!draft.snapshot && !conflict;
   const wouldReplaceLatest = isReconciling && hasUnsavedChanges;
@@ -543,6 +546,12 @@ export function BoardNoteEditor({
 
       {selectedChoice ? (
         <>
+          {savedSource !== undefined && (
+            <PastMeetings key={selectedChoice.path} file={selectedChoice.file} path={selectedChoice.path}
+              panelId={editorId + '-past-meetings'} saved={savedSource}
+              disabled={!!conflict || !!draft?.loading || !!draft?.saving || draft?.status === 'error' ||
+                draft?.status === 'orphaned' || isReconciling || hasUnsavedChanges} />
+          )}
           {!isEditing && (
             <div className="kanban-plugin__workspace-note-actions">
               <button

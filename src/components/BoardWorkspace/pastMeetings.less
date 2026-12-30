@@ -1,0 +1,134 @@
+.kanban-plugin__workspace-pane .kanban-past-meetings {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 8px);
+  background: var(--background-primary);
+
+  [hidden] { display: none; }
+
+  button.kanban-past-meetings__toggle {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 0.45rem;
+    padding: 0.4rem 0.55rem;
+    color: var(--text-normal);
+    font-weight: var(--font-semibold, 600);
+    text-align: start;
+
+    > span:last-child {
+      margin-inline-start: auto;
+      color: var(--text-muted);
+    }
+  }
+
+  .kanban-past-meetings__count {
+    min-width: 1.45rem;
+    padding: 0.1rem 0.36rem;
+    border-radius: 999px;
+    background: var(--workspace-accent-soft, var(--background-secondary));
+    color: var(--text-accent);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+
+  .kanban-past-meetings__scope {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.2rem;
+    padding: 0.16rem;
+    margin: 0.15rem 0.48rem 0;
+    border-radius: var(--workspace-control-radius);
+    background: var(--background-secondary);
+
+    button {
+      font-size: var(--font-ui-smaller);
+      color: var(--text-muted);
+      padding-inline: 0.25rem;
+    }
+    button[aria-pressed='true'] {
+      color: var(--text-normal);
+      background: var(--background-primary);
+      border-color: var(--background-modifier-border);
+      font-weight: var(--font-semibold, 600);
+    }
+  }
+
+  .kanban-past-meetings__hint,
+  .kanban-past-meetings__empty,
+  .kanban-past-meetings__status {
+    margin: 0.43rem 0.7rem 0.55rem;
+    color: var(--text-muted);
+    font-size: var(--font-ui-smaller);
+    line-height: 1.45;
+  }
+
+  .kanban-past-meetings__status {
+    color: var(--text-normal);
+    &:empty { display: none; }
+  }
+
+  .kanban-past-meetings__groups {
+    max-height: clamp(9rem, 34vh, 23rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 0 0.48rem 0.4rem;
+
+    &:empty { display: none; }
+    h4 {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      margin: 0;
+      padding: 0.35rem 0.3rem;
+      background: var(--background-primary);
+      border-bottom: 1px solid var(--background-modifier-border);
+      color: var(--text-muted);
+      font-size: var(--font-ui-smaller);
+      font-weight: var(--font-semibold, 600);
+      font-variant-numeric: tabular-nums;
+    }
+    ul { list-style: none; margin: 0; padding: 0; }
+    li {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      min-width: 0;
+      margin: 0;
+      padding: 0.3rem 0;
+      scroll-margin-block-start: 2rem;
+      & + li { border-top: 1px solid var(--background-modifier-border); }
+    }
+    button { scroll-margin-block-start: 2.2rem; }
+  }
+
+  button.kanban-past-meetings__open {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.18rem;
+    flex: 1 1 0;
+    padding: 0.26rem 0.32rem;
+    text-align: start;
+    line-height: 1.4;
+    font-weight: var(--font-normal, 400);
+
+    &:enabled:hover .kanban-past-meetings__title {
+      color: var(--text-accent);
+      text-decoration: underline;
+    }
+  }
+
+  .kanban-past-meetings__source {
+    color: var(--text-muted);
+    font-size: var(--font-ui-smaller);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@container kanban-card-pane (max-width: 310px) {
+  .kanban-plugin__workspace-pane .kanban-past-meetings .kanban-past-meetings__groups li {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    > button.kanban-past-meetings__open { flex-basis: 100%; }
+  }
+}

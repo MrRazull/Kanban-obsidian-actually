@@ -144,7 +144,7 @@ function serializeDraft(snapshotMarkdown: string, draft: string): string {
   return bom + normalizedDraft.replace(/\n/g, lineEnding);
 }
 
-function assertNativeMarkdownViewsMatch(
+export function assertNativeMarkdownViewsMatch(
   app: App,
   file: TFile,
   path: string,
