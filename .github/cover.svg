@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="196" viewBox="0 0 1040 196" role="img" aria-labelledby="name"><title id="name">Kanban · OBSIDIAN</title>
+<defs><pattern id="dot" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1.25" fill="#bdadff" fill-opacity=".26"/></pattern><linearGradient id="wash" x1="0" x2="1"><stop stop-color="#262144"/><stop offset="1" stop-color="#262144" stop-opacity="0"/></linearGradient></defs>
+<rect x="0" y="0" width="1040" height="196" rx="19" fill="#262144" fill-opacity="1" stroke="none" stroke-width="1"/>
+<rect x="498" y="0" width="542" height="196" rx="19" fill="url(#dot)" fill-opacity="1" stroke="none" stroke-width="1"/>
+<rect x="498" y="0" width="170" height="196" rx="0" fill="url(#wash)" fill-opacity="1" stroke="none" stroke-width="1"/>
+<rect x="43" y="41" width="26" height="6" rx="3" fill="#bdadff" fill-opacity="1" stroke="none" stroke-width="1"/>
+<text x="82" y="51" font-family="Segoe UI,Arial,DejaVu Sans,sans-serif" font-size="19" fill="#bdadff" font-weight="600" letter-spacing="2.4">OBSIDIAN</text>
+<text x="39" y="135" font-family="Segoe UI,Arial,DejaVu Sans,sans-serif" font-size="66" fill="#f9fbff" font-weight="700" letter-spacing="-1.7">Kanban</text>
+<rect x="608" y="29" width="116" height="140" rx="11" fill="#f9fbff" fill-opacity="0.069" stroke="none" stroke-width="1"/>
+<path d="M622 45h39" fill="none" stroke="#ffad8b" stroke-width="5" stroke-opacity="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="616" y="60" width="100" height="43" rx="7" fill="#ffad8b" fill-opacity="1" stroke="none" stroke-width="1"/>
+<path d="M628 74h46" fill="none" stroke="#262144" stroke-width="4" stroke-opacity="0.7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M628 87h30" fill="none" stroke="#262144" stroke-width="4" stroke-opacity="0.35" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="616" y="111" width="100" height="43" rx="7" fill="#ffad8b" fill-opacity="1" stroke="none" stroke-width="1"/>
+<path d="M628 125h64" fill="none" stroke="#262144" stroke-width="4" stroke-opacity="0.7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M628 138h42" fill="none" stroke="#262144" stroke-width="4" stroke-opacity="0.35" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="735" y="29" width="116" height="140" rx="11" fill="#f9fbff" fill-opacity="0.069" stroke="none" stroke-width="1"/>
+<path d="M749 45h39" fill="none" stroke="#f9fbff" stroke-width="5" stroke-opacity="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="743" y="60" width="100" height="43" rx="7" fill="#f9fbff" fill-opacity="1" stroke="none" stroke-width="1"/>
+<path d="M755 74h46" fill="none" stroke="#262144" stroke-width="4" stroke-opacity="0.7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M755 87h30" fill="none" stroke="#262144" stroke-width="4" stroke-opacity="0.35" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="862" y="29" width="116" height="140" rx="11" fill="#f9fbff" fill-opacity="0.069" stroke="none" stroke-width="1"/>
+<path d="M876 45h39" fill="none" stroke="#bdadff" stroke-width="5" stroke-opacity="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="870" y="60" width="100" height="43" rx="7" fill="#bdadff" fill-opacity="0.86" stroke="none" stroke-width="1"/>
+<path d="M880 81l6 6 13-14" fill="none" stroke="#262144" stroke-width="3.2" stroke-opacity="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M909 80h43" fill="none" stroke="#262144" stroke-width="4" stroke-opacity="0.72" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="870" y="111" width="100" height="43" rx="7" fill="#bdadff" fill-opacity="1" stroke="none" stroke-width="1"/>
+<path d="M880 132l6 6 13-14" fill="none" stroke="#262144" stroke-width="3.2" stroke-opacity="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M909 131h43" fill="none" stroke="#262144" stroke-width="4" stroke-opacity="0.72" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M791 135h56m-9-9 9 9-9 9" fill="none" stroke="#bdadff" stroke-width="3.6" stroke-opacity="1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
